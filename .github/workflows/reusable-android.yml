@@ -52,7 +52,7 @@ permissions:
 
 jobs:
   build:
-    name: Android — build${{ inputs.build_apk && ' APK +' || '' }} AAB
+    name: Android build
     runs-on: ubuntu-latest
     outputs:
       aab_artifact_name: ${{ steps.fake.outputs.aab_artifact_name }}
