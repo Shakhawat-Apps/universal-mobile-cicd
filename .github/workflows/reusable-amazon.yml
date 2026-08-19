@@ -28,7 +28,7 @@ jobs:
     environment: ${{ inputs.target_environment }}
     steps:
       - name: Validate secrets
-        uses: Shakhawat1610/universal-mobile-cicd/actions/validate-secrets@main
+        uses: Shakhawat1610/universal-mobile-cicd/actions/validate-secrets@v1
         with:
           store_label: Amazon Appstore
           mode: all
@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Shakhawat1610/universal-mobile-cicd
-          ref: main
+          ref: v1
           path: .cicd-platform
 
       - name: Deploy to Amazon Appstore
