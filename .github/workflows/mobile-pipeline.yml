@@ -93,14 +93,6 @@ jobs:
     uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-android.yml@main
     with:
       app_name: ${{ needs.config.outputs.app_name }}
-      working_directory: ${{ needs.config.outputs.working_directory }}
-      flutter_version: ${{ needs.config.outputs.flutter_version }}
-      flavor: ${{ needs.config.outputs.flavor }}
-      build_mode: ${{ needs.config.outputs.build_mode }}
-      build_apk: ${{ needs.config.outputs.build_apk == 'true' }}
-      version_strategy: ${{ needs.config.outputs.version_strategy }}
-      artifact_retention_days: ${{ fromJson(needs.config.outputs.artifact_retention_days) }}
-      require_release_signing: ${{ needs.config.outputs.deploy_allowed == 'true' && contains(needs.config.outputs.stores_padded, ',google_play,') }}
 
   # ios_build and all 5 deploy adapters temporarily removed for this
   # bisection push.
