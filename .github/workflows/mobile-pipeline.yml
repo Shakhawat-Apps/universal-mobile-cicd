@@ -70,7 +70,7 @@ jobs:
 
       - name: Load config
         id: cfg
-        uses: Shakhawat1610/universal-mobile-cicd/actions/load-config@v1
+        uses: Shakhawat1610/universal-mobile-cicd/actions/load-config@main
         with:
           config_path: ${{ inputs.config_path }}
           app_name: ${{ inputs.app_name }}
@@ -92,7 +92,7 @@ jobs:
     name: CI
     needs: config
     if: needs.config.result == 'success' && needs.config.outputs.deployment_mode != 'deploy-only'
-    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-flutter-ci.yml@v1
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-flutter-ci.yml@main
     with:
       working_directory: ${{ needs.config.outputs.working_directory }}
       flutter_version: ${{ needs.config.outputs.flutter_version }}
@@ -108,7 +108,7 @@ jobs:
       (needs.ci.result == 'success' || needs.ci.result == 'skipped') &&
       needs.config.outputs.deployment_mode != 'ci-only' &&
       contains(needs.config.outputs.platforms_padded, ',android,')
-    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-android.yml@v1
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-android.yml@main
     with:
       app_name: ${{ needs.config.outputs.app_name }}
       working_directory: ${{ needs.config.outputs.working_directory }}
@@ -129,7 +129,7 @@ jobs:
       (needs.ci.result == 'success' || needs.ci.result == 'skipped') &&
       needs.config.outputs.deployment_mode != 'ci-only' &&
       contains(needs.config.outputs.platforms_padded, ',ios,')
-    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-ios.yml@v1
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-ios.yml@main
     with:
       app_name: ${{ needs.config.outputs.app_name }}
       working_directory: ${{ needs.config.outputs.working_directory }}
@@ -149,7 +149,7 @@ jobs:
       needs.android_build.result == 'success' &&
       needs.config.outputs.deploy_allowed == 'true' &&
       contains(needs.config.outputs.stores_padded, ',google_play,')
-    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-google-play.yml@v1
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-google-play.yml@main
     with:
       android_application_id: ${{ needs.config.outputs.android_application_id }}
       aab_artifact_name: ${{ needs.android_build.outputs.aab_artifact_name }}
@@ -165,7 +165,7 @@ jobs:
       needs.ios_build.result == 'success' &&
       needs.config.outputs.deploy_allowed == 'true' &&
       contains(needs.config.outputs.stores_padded, ',app_store,')
-    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-appstore.yml@v1
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-appstore.yml@main
     with:
       ipa_artifact_name: ${{ needs.ios_build.outputs.ipa_artifact_name }}
       target_environment: ${{ needs.config.outputs.target_environment }}
@@ -178,7 +178,7 @@ jobs:
       needs.android_build.result == 'success' &&
       needs.config.outputs.deploy_allowed == 'true' &&
       contains(needs.config.outputs.stores_padded, ',samsung,')
-    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-samsung.yml@v1
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-samsung.yml@main
     with:
       aab_artifact_name: ${{ needs.android_build.outputs.aab_artifact_name }}
       apk_artifact_name: ${{ needs.android_build.outputs.apk_artifact_name }}
@@ -193,7 +193,7 @@ jobs:
       needs.android_build.result == 'success' &&
       needs.config.outputs.deploy_allowed == 'true' &&
       contains(needs.config.outputs.stores_padded, ',huawei,')
-    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-huawei.yml@v1
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-huawei.yml@main
     with:
       aab_artifact_name: ${{ needs.android_build.outputs.aab_artifact_name }}
       apk_artifact_name: ${{ needs.android_build.outputs.apk_artifact_name }}
@@ -208,7 +208,7 @@ jobs:
       needs.android_build.result == 'success' &&
       needs.config.outputs.deploy_allowed == 'true' &&
       contains(needs.config.outputs.stores_padded, ',amazon,')
-    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-amazon.yml@v1
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-amazon.yml@main
     with:
       apk_artifact_name: ${{ needs.android_build.outputs.apk_artifact_name }}
       amazon_app_id: ${{ needs.config.outputs.amazon_app_id }}
