@@ -5,7 +5,7 @@ on:
     inputs:
       app_name:
         type: string
-        required: true
+        default: ""
       working_directory:
         type: string
         default: "."
