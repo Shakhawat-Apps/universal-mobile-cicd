@@ -1,5 +1,18 @@
 name: Universal Mobile CI/CD
 
+# The single entrypoint apps call. Wires together CI, per-platform builds,
+# and per-store deploys based on .github/cicd.yml (+ optional input
+# overrides). Store-deploy jobs are hard-gated so a pull_request can never
+# trigger one, regardless of what deployment_mode is configured with.
+#
+# Callers should invoke this with `secrets: inherit` so repo/environment
+# secrets reach the nested reusable workflows without having to be
+# re-declared here one by one.
+#
+# NOTE: deliberately no top-level `permissions:` block here — see the
+# NOTE at the top of reusable-google-play.yml's permissions block for why
+# (id-token: write anywhere in the graph broke startup on this account).
+
 on:
   workflow_call:
     inputs:
@@ -75,16 +88,129 @@ jobs:
           deployment_mode: ${{ inputs.deployment_mode }}
           artifact_retention_days: ${{ inputs.artifact_retention_days }}
 
-  # NOTE: ci job intentionally omitted from this DEBUG-ONLY revision to
-  # validate the rest of the graph independent of the real (and correct)
-  # dart-format failure currently present in QuranSphere's checked-in
-  # code. Restored before finalizing.
-
-  zzz_fresh_job_id:
+  ci:
     name: CI
     needs: config
     if: needs.config.result == 'success' && needs.config.outputs.deployment_mode != 'deploy-only'
     uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-flutter-ci.yml@main
+    with:
+      working_directory: ${{ needs.config.outputs.working_directory }}
+      flutter_version: ${{ needs.config.outputs.flutter_version }}
+      flutter_analyze_fatal_warnings: ${{ needs.config.outputs.flutter_analyze_fatal_warnings == 'true' }}
+      flutter_analyze_fatal_infos: ${{ needs.config.outputs.flutter_analyze_fatal_infos == 'true' }}
+      run_integration_tests: ${{ needs.config.outputs.run_integration_tests == 'true' }}
 
-  # ios_build and all 5 deploy adapters temporarily removed for this
-  # bisection push.
+  android_build:
+    name: Android build
+    needs: [config, ci]
+    if: |
+      needs.config.result == 'success' &&
+      (needs.ci.result == 'success' || needs.ci.result == 'skipped') &&
+      needs.config.outputs.deployment_mode != 'ci-only' &&
+      contains(needs.config.outputs.platforms_padded, ',android,')
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-android.yml@main
+    with:
+      app_name: ${{ needs.config.outputs.app_name }}
+      working_directory: ${{ needs.config.outputs.working_directory }}
+      flutter_version: ${{ needs.config.outputs.flutter_version }}
+      flavor: ${{ needs.config.outputs.flavor }}
+      build_mode: ${{ needs.config.outputs.build_mode }}
+      build_apk: ${{ needs.config.outputs.build_apk == 'true' }}
+      version_strategy: ${{ needs.config.outputs.version_strategy }}
+      artifact_retention_days: ${{ fromJson(needs.config.outputs.artifact_retention_days) }}
+      require_release_signing: ${{ needs.config.outputs.deploy_allowed == 'true' && contains(needs.config.outputs.stores_padded, ',google_play,') }}
+    secrets: inherit
+
+  ios_build:
+    name: iOS build
+    needs: [config, ci]
+    if: |
+      needs.config.result == 'success' &&
+      (needs.ci.result == 'success' || needs.ci.result == 'skipped') &&
+      needs.config.outputs.deployment_mode != 'ci-only' &&
+      contains(needs.config.outputs.platforms_padded, ',ios,')
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-ios.yml@main
+    with:
+      app_name: ${{ needs.config.outputs.app_name }}
+      working_directory: ${{ needs.config.outputs.working_directory }}
+      flutter_version: ${{ needs.config.outputs.flutter_version }}
+      flavor: ${{ needs.config.outputs.flavor }}
+      build_mode: ${{ needs.config.outputs.build_mode }}
+      version_strategy: ${{ needs.config.outputs.version_strategy }}
+      artifact_retention_days: ${{ fromJson(needs.config.outputs.artifact_retention_days) }}
+      codesign: ${{ needs.config.outputs.ios_codesign == 'true' }}
+      export_method: ${{ needs.config.outputs.ios_export_method }}
+    secrets: inherit
+
+  google_play_deploy:
+    name: Deploy — Google Play
+    needs: [config, android_build]
+    if: |
+      needs.android_build.result == 'success' &&
+      needs.config.outputs.deploy_allowed == 'true' &&
+      contains(needs.config.outputs.stores_padded, ',google_play,')
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-google-play.yml@main
+    with:
+      android_application_id: ${{ needs.config.outputs.android_application_id }}
+      aab_artifact_name: ${{ needs.android_build.outputs.aab_artifact_name }}
+      release_track: ${{ needs.config.outputs.release_track }}
+      rollout_fraction: ${{ needs.config.outputs.google_play_rollout_fraction }}
+      target_environment: ${{ needs.config.outputs.target_environment }}
+    secrets: inherit
+
+  appstore_deploy:
+    name: Deploy — App Store Connect
+    needs: [config, ios_build]
+    if: |
+      needs.ios_build.result == 'success' &&
+      needs.config.outputs.deploy_allowed == 'true' &&
+      contains(needs.config.outputs.stores_padded, ',app_store,')
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-appstore.yml@main
+    with:
+      ipa_artifact_name: ${{ needs.ios_build.outputs.ipa_artifact_name }}
+      target_environment: ${{ needs.config.outputs.target_environment }}
+    secrets: inherit
+
+  samsung_deploy:
+    name: Deploy — Samsung Galaxy Store
+    needs: [config, android_build]
+    if: |
+      needs.android_build.result == 'success' &&
+      needs.config.outputs.deploy_allowed == 'true' &&
+      contains(needs.config.outputs.stores_padded, ',samsung,')
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-samsung.yml@main
+    with:
+      aab_artifact_name: ${{ needs.android_build.outputs.aab_artifact_name }}
+      apk_artifact_name: ${{ needs.android_build.outputs.apk_artifact_name }}
+      samsung_app_id: ${{ needs.config.outputs.samsung_app_id }}
+      target_environment: ${{ needs.config.outputs.target_environment }}
+    secrets: inherit
+
+  huawei_deploy:
+    name: Deploy — Huawei AppGallery
+    needs: [config, android_build]
+    if: |
+      needs.android_build.result == 'success' &&
+      needs.config.outputs.deploy_allowed == 'true' &&
+      contains(needs.config.outputs.stores_padded, ',huawei,')
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-huawei.yml@main
+    with:
+      aab_artifact_name: ${{ needs.android_build.outputs.aab_artifact_name }}
+      apk_artifact_name: ${{ needs.android_build.outputs.apk_artifact_name }}
+      huawei_app_id: ${{ needs.config.outputs.huawei_app_id }}
+      target_environment: ${{ needs.config.outputs.target_environment }}
+    secrets: inherit
+
+  amazon_deploy:
+    name: Deploy — Amazon Appstore
+    needs: [config, android_build]
+    if: |
+      needs.android_build.result == 'success' &&
+      needs.config.outputs.deploy_allowed == 'true' &&
+      contains(needs.config.outputs.stores_padded, ',amazon,')
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-amazon.yml@main
+    with:
+      apk_artifact_name: ${{ needs.android_build.outputs.apk_artifact_name }}
+      amazon_app_id: ${{ needs.config.outputs.amazon_app_id }}
+      target_environment: ${{ needs.config.outputs.target_environment }}
+    secrets: inherit

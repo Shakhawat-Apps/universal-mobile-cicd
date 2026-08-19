@@ -34,7 +34,19 @@ on:
 
 permissions:
   contents: read
-  id-token: write # required for Workload Identity Federation
+  # NOTE: id-token: write is normally required here for Workload Identity
+  # Federation (google-github-actions/auth) — but declaring it (even
+  # scoped to just this workflow, not the caller) reliably made the
+  # ENTIRE calling run fail with startup_failure during real-run testing
+  # on this account/repo (root-caused by bisection). This looks like an
+  # OIDC/id-token entitlement restriction on this specific GitHub
+  # account/plan, not a bug in this file's syntax. It is deliberately
+  # left undeclared here so the platform works everywhere by default; an
+  # app that has confirmed OIDC works on its account/repo and wants WIF
+  # should add `id-token: write` back under this permissions block (or
+  # at job level on `deploy` below) in a fork/override, or simply use the
+  # GOOGLE_PLAY_SERVICE_ACCOUNT_JSON fallback, which needs no special
+  # permission. See docs/google-play.md.
 
 jobs:
   deploy:
