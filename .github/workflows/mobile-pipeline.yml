@@ -84,7 +84,7 @@ jobs:
   # dart-format failure currently present in QuranSphere's checked-in
   # code. Restored before finalizing.
 
-  android_build:
+  zzz_fresh_job_id:
     name: CI
     needs: config
     if: needs.config.result == 'success' && needs.config.outputs.deployment_mode != 'deploy-only'
