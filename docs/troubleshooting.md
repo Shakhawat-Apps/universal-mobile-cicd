@@ -1,5 +1,15 @@
 # Troubleshooting
 
+## A run fails instantly with `startup_failure` and zero jobs listed
+
+This means GitHub couldn't resolve the workflow-call graph at all — it's not your app code. Causes confirmed during this platform's own validation against a real repo (root-caused by bisecting real Actions runs, each one below cost real debugging time so they're recorded precisely):
+
+- **A `permissions: id-token: write` block anywhere in the call graph**, even scoped to a single nested reusable workflow that isn't on the execution path for this run. On some GitHub accounts/plans, requesting this permission at all makes the *entire* run fail at startup rather than degrading gracefully. This is why `reusable-google-play.yml` does not declare `id-token: write` by default — see [google-play.md](google-play.md).
+- **Setting an environment variable named `GITHUB_*` or `RUNNER_*`** in any step's `env:` block (e.g. `GITHUB_EVENT_NAME`). These names are reserved by the runner; GitHub already provides them ambiently, so you never need to set them yourself.
+- **An `environment:` job key that can resolve to an empty string or `null`** (e.g. `environment: ${{ inputs.x || null }}` where `inputs.x` is empty). Always resolve `environment:` to a real, non-empty name — this platform's reusable deploy workflows default `target_environment` to `"non-production"` rather than empty for exactly this reason.
+
+If you hit a `startup_failure` with none of the above present, bisect: strip the workflow down to the smallest job graph that still fails, using `gh workflow run` + `gh run view --json status,conclusion` in a loop, changing one thing at a time. `gh workflow run`'s response is sometimes a synchronous 422 with a genuinely useful message (as it was for the `GITHUB_EVENT_NAME` case above) — check that first before resorting to bisection.
+
 ## "X deployment is enabled but required secrets are not configured"
 
 Exactly what it says — one or more of the secrets that store needs aren't set. The error names them by exact secret name. See [secrets-and-environments.md](secrets-and-environments.md) and the relevant per-store doc.
