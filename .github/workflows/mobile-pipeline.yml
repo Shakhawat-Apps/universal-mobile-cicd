@@ -101,7 +101,6 @@ jobs:
       version_strategy: ${{ needs.config.outputs.version_strategy }}
       artifact_retention_days: ${{ fromJson(needs.config.outputs.artifact_retention_days) }}
       require_release_signing: ${{ needs.config.outputs.deploy_allowed == 'true' && contains(needs.config.outputs.stores_padded, ',google_play,') }}
-    secrets: inherit
 
   # ios_build and all 5 deploy adapters temporarily removed for this
   # bisection push.
