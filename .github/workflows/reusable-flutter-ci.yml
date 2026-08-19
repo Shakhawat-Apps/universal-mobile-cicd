@@ -1,0 +1,106 @@
+name: Reusable / Flutter CI
+
+# NOTE ON INTERNAL REFERENCES: GitHub Actions does not allow `uses:` to be
+# templated with an expression, so this workflow's own calls to composite
+# actions in this same repo are pinned to the `v1` moving tag rather than
+# whatever ref the *consumer* pinned their top-level `uses:` to. This is a
+# platform limitation, not an oversight — see docs/versioning.md. The
+# public contract (these `on.workflow_call.inputs`/`secrets`) is what's
+# covered by semver; internal implementation is free to improve within v1.
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        type: string
+        default: "."
+      flutter_version:
+        type: string
+        default: stable
+      flutter_analyze_fatal_warnings:
+        type: boolean
+        default: false
+      flutter_analyze_fatal_infos:
+        type: boolean
+        default: false
+      run_integration_tests:
+        type: boolean
+        default: false
+      integration_test_target:
+        type: string
+        default: integration_test/app_test.dart
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze, format, unit/widget tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: Shakhawat1610/universal-mobile-cicd/actions/setup-flutter@v1
+        with:
+          flutter_version: ${{ inputs.flutter_version }}
+          working_directory: ${{ inputs.working_directory }}
+          setup_java: "false"
+
+      - name: Check formatting
+        run: dart format --output=none --set-exit-if-changed lib
+
+      - name: Analyze
+        shell: bash
+        env:
+          FATAL_WARNINGS: ${{ inputs.flutter_analyze_fatal_warnings }}
+          FATAL_INFOS: ${{ inputs.flutter_analyze_fatal_infos }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$FATAL_WARNINGS" != "true" ]; then
+            args+=(--no-fatal-warnings)
+          fi
+          if [ "$FATAL_INFOS" != "true" ]; then
+            args+=(--no-fatal-infos)
+          fi
+          echo "Running: flutter analyze ${args[*]}"
+          flutter analyze "${args[@]}"
+
+      - name: Run tests
+        run: flutter test --reporter expanded
+
+  integration_test:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    if: inputs.run_integration_tests == true
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: Shakhawat1610/universal-mobile-cicd/actions/setup-flutter@v1
+        with:
+          flutter_version: ${{ inputs.flutter_version }}
+          working_directory: ${{ inputs.working_directory }}
+          setup_java: "true"
+
+      - name: Enable KVM (Android emulator acceleration)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run integration tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          working-directory: ${{ inputs.working_directory }}
+          script: flutter test ${{ inputs.integration_test_target }}

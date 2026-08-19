@@ -1,0 +1,81 @@
+name: Reusable / Samsung Galaxy Store Deploy
+
+on:
+  workflow_call:
+    inputs:
+      aab_artifact_name:
+        description: Falls back to apk_artifact_name if this is empty
+        type: string
+        default: ""
+      apk_artifact_name:
+        type: string
+        default: ""
+      samsung_app_id:
+        type: string
+        required: true
+      target_environment:
+        type: string
+        default: ""
+    secrets:
+      SAMSUNG_SERVICE_ACCOUNT_ID:
+        required: false
+      SAMSUNG_SERVICE_ACCOUNT_PRIVATE_KEY:
+        required: false
+      SAMSUNG_SELLER_ID:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to Samsung Galaxy Store
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target_environment || null }}
+    steps:
+      - name: Validate secrets
+        uses: Shakhawat1610/universal-mobile-cicd/actions/validate-secrets@v1
+        with:
+          store_label: Samsung Galaxy Store
+          mode: all
+          secret_names: SAMSUNG_SERVICE_ACCOUNT_ID,SAMSUNG_SERVICE_ACCOUNT_PRIVATE_KEY,SAMSUNG_SELLER_ID
+          secret_present: >-
+            ${{ secrets.SAMSUNG_SERVICE_ACCOUNT_ID != '' }},${{ secrets.SAMSUNG_SERVICE_ACCOUNT_PRIVATE_KEY != '' }},${{ secrets.SAMSUNG_SELLER_ID != '' }}
+
+      - name: Download binary artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.aab_artifact_name != '' && inputs.aab_artifact_name || inputs.apk_artifact_name }}
+          path: ./artifact
+
+      - name: Find binary
+        id: find
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=$(find ./artifact \( -name "*.aab" -o -name "*.apk" \) | head -1)
+          if [ -z "$bin" ]; then
+            echo "::error::No .aab/.apk file found in downloaded artifact"
+            exit 1
+          fi
+          echo "path=$bin" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout universal-mobile-cicd scripts
+        uses: actions/checkout@v4
+        with:
+          repository: Shakhawat1610/universal-mobile-cicd
+          ref: v1
+          path: .cicd-platform
+
+      - name: Install dependencies
+        run: pip install --quiet PyJWT cryptography
+
+      - name: Deploy to Samsung Galaxy Store
+        shell: bash
+        env:
+          SAMSUNG_SERVICE_ACCOUNT_ID: ${{ secrets.SAMSUNG_SERVICE_ACCOUNT_ID }}
+          SAMSUNG_SERVICE_ACCOUNT_PRIVATE_KEY: ${{ secrets.SAMSUNG_SERVICE_ACCOUNT_PRIVATE_KEY }}
+          SAMSUNG_SELLER_ID: ${{ secrets.SAMSUNG_SELLER_ID }}
+          SAMSUNG_APP_ID: ${{ inputs.samsung_app_id }}
+          BINARY_PATH: ${{ steps.find.outputs.path }}
+        run: python3 .cicd-platform/scripts/store_samsung_deploy.py

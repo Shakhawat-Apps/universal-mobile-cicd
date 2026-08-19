@@ -1,0 +1,21 @@
+# Copy this file to .github/workflows/ci-cd.yml in your app repo.
+# Per-app settings live in .github/cicd.yml (copy templates/cicd.yml
+# there first) — this file just wires your repo up to the shared
+# platform and rarely needs to change.
+#
+# `secrets: inherit` is required — it's how the store-deploy jobs get
+# access to your repo/environment secrets without you re-declaring each
+# one here.
+
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pipeline:
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/mobile-pipeline.yml@v1
+    secrets: inherit

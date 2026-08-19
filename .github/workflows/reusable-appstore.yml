@@ -1,0 +1,70 @@
+name: Reusable / App Store Connect Deploy
+
+on:
+  workflow_call:
+    inputs:
+      ipa_artifact_name:
+        type: string
+        required: true
+      target_environment:
+        type: string
+        default: ""
+    secrets:
+      ASC_KEY_ID:
+        required: false
+      ASC_ISSUER_ID:
+        required: false
+      ASC_KEY_CONTENT_BASE64:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Upload to App Store Connect
+    runs-on: macos-latest
+    environment: ${{ inputs.target_environment || null }}
+    steps:
+      - name: Validate secrets
+        uses: Shakhawat1610/universal-mobile-cicd/actions/validate-secrets@v1
+        with:
+          store_label: App Store Connect
+          mode: all
+          secret_names: ASC_KEY_ID,ASC_ISSUER_ID,ASC_KEY_CONTENT_BASE64
+          secret_present: >-
+            ${{ secrets.ASC_KEY_ID != '' }},${{ secrets.ASC_ISSUER_ID != '' }},${{ secrets.ASC_KEY_CONTENT_BASE64 != '' }}
+
+      - name: Download IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.ipa_artifact_name }}
+          path: ./artifact
+
+      - name: Find IPA
+        id: find
+        shell: bash
+        run: |
+          set -euo pipefail
+          ipa=$(find ./artifact -name "*.ipa" | head -1)
+          if [ -z "$ipa" ]; then
+            echo "::error::No .ipa file found in downloaded artifact '${{ inputs.ipa_artifact_name }}'"
+            exit 1
+          fi
+          echo "path=$ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout universal-mobile-cicd scripts
+        uses: actions/checkout@v4
+        with:
+          repository: Shakhawat1610/universal-mobile-cicd
+          ref: v1
+          path: .cicd-platform
+
+      - name: Upload to App Store Connect
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_CONTENT_BASE64: ${{ secrets.ASC_KEY_CONTENT_BASE64 }}
+          IPA_PATH: ${{ steps.find.outputs.path }}
+        run: bash .cicd-platform/scripts/store_appstore_upload.sh

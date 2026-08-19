@@ -1,0 +1,203 @@
+name: Reusable / iOS Build
+
+on:
+  workflow_call:
+    inputs:
+      app_name:
+        type: string
+        required: true
+      working_directory:
+        type: string
+        default: "."
+      flutter_version:
+        type: string
+        default: stable
+      flavor:
+        type: string
+        default: ""
+      build_mode:
+        type: string
+        default: release
+      version_strategy:
+        type: string
+        default: pubspec
+      artifact_retention_days:
+        type: number
+        default: 14
+      codesign:
+        description: >
+          When false (default), builds with --no-codesign for fast CI
+          validation — no Apple signing secrets are required. When true,
+          performs a full `xcodebuild archive` + IPA export and requires
+          the iOS signing secrets to be configured.
+        type: boolean
+        default: false
+      export_method:
+        description: app-store | ad-hoc | enterprise | development
+        type: string
+        default: app-store
+    secrets:
+      IOS_DISTRIBUTION_CERTIFICATE_BASE64:
+        required: false
+      IOS_DISTRIBUTION_CERTIFICATE_PASSWORD:
+        required: false
+      IOS_PROVISIONING_PROFILE_BASE64:
+        required: false
+      IOS_TEAM_ID:
+        required: false
+      IOS_GOOGLESERVICE_INFO_PLIST_BASE64:
+        required: false
+    outputs:
+      ipa_artifact_name:
+        value: ${{ jobs.build.outputs.ipa_artifact_name }}
+      signed:
+        value: ${{ jobs.build.outputs.signed }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: iOS — build${{ inputs.codesign && ' + archive/IPA' || ' (no-codesign)' }}
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    outputs:
+      ipa_artifact_name: ${{ steps.ipa_name.outputs.artifact_name }}
+      signed: ${{ steps.signing.outputs.signing_restored }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: Shakhawat1610/universal-mobile-cicd/actions/setup-flutter@v1
+        with:
+          flutter_version: ${{ inputs.flutter_version }}
+          working_directory: ${{ inputs.working_directory }}
+          setup_java: "false"
+
+      - name: Verify iOS project structure
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          test -d ios || { echo "::error::No ios/ directory in ${{ inputs.working_directory }}"; exit 1; }
+          test -f ios/Runner.xcodeproj/project.pbxproj || { echo "::error::ios/Runner.xcodeproj/project.pbxproj not found"; exit 1; }
+          echo "iOS project structure verified."
+
+      - name: Restore iOS signing
+        id: signing
+        if: inputs.codesign == true
+        uses: Shakhawat1610/universal-mobile-cicd/actions/ios-signing@v1
+        with:
+          working_directory: ${{ inputs.working_directory }}
+          p12_base64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
+          p12_password: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          provisioning_profile_base64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          google_service_info_plist_base64: ${{ secrets.IOS_GOOGLESERVICE_INFO_PLIST_BASE64 }}
+          keychain_password: ${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Restore GoogleService-Info.plist only (no-codesign path)
+        if: inputs.codesign == false && secrets.IOS_GOOGLESERVICE_INFO_PLIST_BASE64 != ''
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          mkdir -p ios/Runner
+          echo "${{ secrets.IOS_GOOGLESERVICE_INFO_PLIST_BASE64 }}" | base64 --decode > ios/Runner/GoogleService-Info.plist
+
+      - name: Enforce codesign requirement
+        if: inputs.codesign == true && steps.signing.outputs.signing_restored != 'true'
+        shell: bash
+        run: |
+          echo "::error::This iOS build requires codesigning (codesign=true), but IOS_DISTRIBUTION_CERTIFICATE_BASE64/IOS_DISTRIBUTION_CERTIFICATE_PASSWORD/IOS_PROVISIONING_PROFILE_BASE64 are not fully configured."
+          echo "::error::Configure them under Settings -> Secrets and variables -> Actions, or the relevant Environment's secrets. See docs/ios-signing.md."
+          exit 1
+
+      - name: Resolve version
+        id: version
+        uses: Shakhawat1610/universal-mobile-cicd/actions/resolve-version@v1
+        with:
+          working_directory: ${{ inputs.working_directory }}
+          version_strategy: ${{ inputs.version_strategy }}
+
+      - name: flutter pub get
+        run: flutter pub get
+
+      - name: Install CocoaPods dependencies
+        working-directory: ${{ inputs.working_directory }}/ios
+        run: pod install --repo-update
+
+      - name: Build (no-codesign)
+        if: inputs.codesign == false
+        run: |
+          flutter build ios --${{ inputs.build_mode }} --no-codesign \
+            ${{ inputs.flavor != '' && format('--flavor {0}', inputs.flavor) || '' }} \
+            ${{ steps.version.outputs.build_args }}
+
+      - name: Verify no-codesign build
+        if: inputs.codesign == false
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          test -d build/ios/iphoneos/Runner.app || { echo "::error::build/ios/iphoneos/Runner.app was not produced"; exit 1; }
+          echo "iOS release compilation succeeded (unsigned)."
+
+      - name: Build archive
+        if: inputs.codesign == true
+        run: |
+          flutter build ipa --${{ inputs.build_mode }} \
+            --export-method=${{ inputs.export_method }} \
+            ${{ inputs.flavor != '' && format('--flavor {0}', inputs.flavor) || '' }} \
+            ${{ steps.version.outputs.build_args }}
+
+      - name: Locate and verify IPA
+        if: inputs.codesign == true
+        id: ipa_path
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          ipa=$(find build/ios/ipa -name "*.ipa" | head -1)
+          if [ -z "$ipa" ]; then
+            echo "::error::No IPA was produced under build/ios/ipa"
+            find build/ios -type f 2>/dev/null | sort || true
+            exit 1
+          fi
+          echo "IPA produced: $ipa"
+          ls -lh "$ipa"
+          echo "path=$ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve IPA artifact name
+        if: inputs.codesign == true
+        id: ipa_name
+        uses: Shakhawat1610/universal-mobile-cicd/actions/artifact-naming@v1
+        with:
+          app_name: ${{ inputs.app_name }}
+          platform: ios-ipa
+          flavor: ${{ inputs.flavor }}
+          build_name: ${{ steps.version.outputs.build_name }}
+          working_directory: ${{ inputs.working_directory }}
+
+      - name: Upload IPA
+        if: inputs.codesign == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.ipa_name.outputs.artifact_name }}
+          path: ${{ inputs.working_directory }}/${{ steps.ipa_path.outputs.path }}
+          if-no-files-found: error
+          retention-days: ${{ inputs.artifact_retention_days }}
+
+      - name: Upload unsigned Runner.app (no-codesign path)
+        if: inputs.codesign == false
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.app_name }}-ios-unsigned-run${{ github.run_number }}
+          path: ${{ inputs.working_directory }}/build/ios/iphoneos/Runner.app
+          if-no-files-found: error
+          retention-days: ${{ inputs.artifact_retention_days }}
+
+      - name: Clean up signing material
+        if: always() && inputs.codesign == true
+        shell: bash
+        run: |
+          security delete-keychain "${{ steps.signing.outputs.keychain_path }}" 2>/dev/null || true

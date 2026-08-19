@@ -1,0 +1,54 @@
+name: Resolve Artifact Name
+description: >
+  Produces a consistent {app}-{platform}-{flavor}-{version}-{run} artifact
+  name so every app in the portfolio uploads build artifacts the same way.
+
+inputs:
+  app_name:
+    required: true
+  platform:
+    description: android-apk | android-aab | ios
+    required: true
+  flavor:
+    required: false
+    default: ""
+  build_name:
+    description: Optional explicit version name (falls back to pubspec version if empty)
+    required: false
+    default: ""
+  working_directory:
+    required: false
+    default: "."
+
+outputs:
+  artifact_name:
+    description: Resolved {app}-{platform}-{flavor}-{version}-{run} artifact name
+    value: ${{ steps.name.outputs.artifact_name }}
+
+runs:
+  using: composite
+  steps:
+    - name: Compute name
+      id: name
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        APP_NAME: ${{ inputs.app_name }}
+        PLATFORM: ${{ inputs.platform }}
+        FLAVOR: ${{ inputs.flavor }}
+        BUILD_NAME: ${{ inputs.build_name }}
+        RUN_NUMBER: ${{ github.run_number }}
+      run: |
+        set -euo pipefail
+        version="$BUILD_NAME"
+        if [ -z "$version" ]; then
+          version=$(grep -E '^version:' pubspec.yaml | head -1 | sed 's/version:[[:space:]]*//' | cut -d'+' -f1)
+        fi
+        parts=("$APP_NAME" "$PLATFORM")
+        if [ -n "$FLAVOR" ]; then
+          parts+=("$FLAVOR")
+        fi
+        parts+=("$version" "run${RUN_NUMBER}")
+        name=$(IFS=-; echo "${parts[*]}")
+        echo "artifact_name=$name" >> "$GITHUB_OUTPUT"
+        echo "Artifact name: $name"

@@ -1,0 +1,120 @@
+name: Restore iOS Signing
+description: >
+  Imports a distribution certificate (.p12) and provisioning profile into
+  a temporary, per-job keychain, and optionally restores
+  GoogleService-Info.plist from a secret for apps that keep it out of
+  version control. Does nothing when signing secrets are absent — the
+  calling workflow decides whether that's acceptable (fine for
+  --no-codesign CI builds, not fine for an archive/TestFlight job).
+
+inputs:
+  working_directory:
+    required: false
+    default: "."
+  p12_base64:
+    description: Base64-encoded distribution certificate (secrets.IOS_DISTRIBUTION_CERTIFICATE_BASE64)
+    required: false
+    default: ""
+  p12_password:
+    required: false
+    default: ""
+  provisioning_profile_base64:
+    description: Base64-encoded .mobileprovision (secrets.IOS_PROVISIONING_PROFILE_BASE64)
+    required: false
+    default: ""
+  google_service_info_plist_base64:
+    description: Optional base64-encoded GoogleService-Info.plist (secrets.IOS_GOOGLESERVICE_INFO_PLIST_BASE64)
+    required: false
+    default: ""
+  keychain_password:
+    description: Password for the temporary keychain created for this job
+    required: false
+    default: ""
+
+outputs:
+  signing_restored:
+    description: "'true' if a certificate/profile were imported, 'false' otherwise"
+    value: ${{ steps.restore.outputs.signing_restored || steps.restore_skipped.outputs.signing_restored }}
+  provisioning_profile_uuid:
+    description: UUID of the installed provisioning profile
+    value: ${{ steps.restore.outputs.provisioning_profile_uuid }}
+  keychain_path:
+    description: Path to the temporary keychain, for cleanup
+    value: ${{ steps.restore.outputs.keychain_path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Restore GoogleService-Info.plist
+      if: inputs.google_service_info_plist_base64 != ''
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        PLIST_BASE64: ${{ inputs.google_service_info_plist_base64 }}
+      run: |
+        set -euo pipefail
+        mkdir -p ios/Runner
+        echo "${PLIST_BASE64}" | base64 --decode > ios/Runner/GoogleService-Info.plist
+        echo "GoogleService-Info.plist restored from secret."
+
+    - name: Warn if GoogleService-Info.plist is still missing
+      if: inputs.google_service_info_plist_base64 == ''
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      run: |
+        if [ -f ios/Runner/GoogleService-Info.plist ]; then
+          echo "ios/Runner/GoogleService-Info.plist already present in the checkout."
+        else
+          echo "::warning::ios/Runner/GoogleService-Info.plist is not present and no IOS_GOOGLESERVICE_INFO_PLIST_BASE64 secret was provided. A --no-codesign CI build can still succeed, but any Firebase-dependent runtime behavior (Crashlytics, Remote Config, etc.) will not be exercised, and a real archive build may fail if a build-phase script expects the file."
+        fi
+
+    - name: Import certificate and provisioning profile
+      id: restore
+      if: inputs.p12_base64 != ''
+      shell: bash
+      env:
+        P12_BASE64: ${{ inputs.p12_base64 }}
+        P12_PASSWORD: ${{ inputs.p12_password }}
+        PROFILE_BASE64: ${{ inputs.provisioning_profile_base64 }}
+        KEYCHAIN_PASSWORD: ${{ inputs.keychain_password }}
+      run: |
+        set -euo pipefail
+        if [ -z "${P12_PASSWORD}" ] || [ -z "${PROFILE_BASE64}" ] || [ -z "${KEYCHAIN_PASSWORD}" ]; then
+          echo "::error::IOS_DISTRIBUTION_CERTIFICATE_BASE64 is set but one or more of IOS_DISTRIBUTION_CERTIFICATE_PASSWORD, IOS_PROVISIONING_PROFILE_BASE64, or the generated keychain password is missing."
+          exit 1
+        fi
+
+        KEYCHAIN_PATH="$RUNNER_TEMP/ios-signing-$GITHUB_RUN_ID.keychain-db"
+        CERT_PATH="$RUNNER_TEMP/distribution-$GITHUB_RUN_ID.p12"
+        PROFILE_PATH="$RUNNER_TEMP/profile-$GITHUB_RUN_ID.mobileprovision"
+
+        echo "${P12_BASE64}" | base64 --decode > "$CERT_PATH"
+        echo "${PROFILE_BASE64}" | base64 --decode > "$PROFILE_PATH"
+
+        security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+        security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+        security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+        security import "$CERT_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
+
+        security list-keychain -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | sed 's/"//g')
+
+        PROFILES_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+        mkdir -p "$PROFILES_DIR"
+        PROFILE_UUID=$(security cms -D -i "$PROFILE_PATH" 2>/dev/null | /usr/libexec/PlistBuddy -c "Print :UUID" /dev/stdin)
+        cp "$PROFILE_PATH" "$PROFILES_DIR/$PROFILE_UUID.mobileprovision"
+
+        rm -f "$CERT_PATH" "$PROFILE_PATH"
+
+        echo "iOS distribution certificate imported into temporary keychain; provisioning profile installed ($PROFILE_UUID)."
+        echo "signing_restored=true" >> "$GITHUB_OUTPUT"
+        echo "provisioning_profile_uuid=$PROFILE_UUID" >> "$GITHUB_OUTPUT"
+        echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
+
+    - name: No certificate secret provided
+      id: restore_skipped
+      if: inputs.p12_base64 == ''
+      shell: bash
+      run: |
+        echo "No IOS_DISTRIBUTION_CERTIFICATE_BASE64 secret provided — skipping codesign setup (fine for a --no-codesign CI build)."
+        echo "signing_restored=false" >> "$GITHUB_OUTPUT"

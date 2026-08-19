@@ -1,0 +1,68 @@
+# universal-mobile-cicd
+
+A central, versioned, reusable GitHub Actions CI/CD platform for the Flutter
+app portfolio (QuranSphere, NamazSphere, HadithSphere, DuaSphere, and any
+future mobile app repo). App repos consume this platform through a tiny
+caller workflow instead of maintaining their own CI/CD implementation.
+
+```
+app repo
+└── .github/
+    ├── cicd.yml           <- your app's settings (package id, stores, etc.)
+    └── workflows/
+        └── ci-cd.yml       <- ~15 lines, calls mobile-pipeline.yml@v1
+                ↓
+      universal-mobile-cicd/.github/workflows/mobile-pipeline.yml
+                ↓
+      reusable-flutter-ci.yml, reusable-android.yml, reusable-ios.yml,
+      reusable-google-play.yml, reusable-appstore.yml, reusable-samsung.yml,
+      reusable-huawei.yml, reusable-amazon.yml
+```
+
+## Quick start
+
+See [docs/onboarding.md](docs/onboarding.md). In short:
+
+1. Copy [templates/cicd.yml](templates/cicd.yml) to `.github/cicd.yml` in your app repo, fill in the fields that apply.
+2. Copy [templates/ci-cd.yml](templates/ci-cd.yml) to `.github/workflows/ci-cd.yml`.
+3. Configure whichever secrets your enabled platforms/stores need — see [docs/secrets-and-environments.md](docs/secrets-and-environments.md).
+4. Push. CI runs on every push/PR; builds and deploys run according to `deployment_mode` and `enabled_stores`.
+
+## Repository layout
+
+| Path | Purpose |
+|---|---|
+| `.github/workflows/mobile-pipeline.yml` | The entrypoint apps call. Loads config, then orchestrates everything below. |
+| `.github/workflows/reusable-flutter-ci.yml` | Analyze, format, unit/widget/integration tests. |
+| `.github/workflows/reusable-android.yml` | APK/AAB build + signing. |
+| `.github/workflows/reusable-ios.yml` | iOS build, archive/IPA + signing. |
+| `.github/workflows/reusable-{google-play,appstore,samsung,huawei,amazon}.yml` | One deploy adapter per store. |
+| `actions/` | Composite actions shared across the workflows above (setup, config loading, signing, versioning, secret validation, artifact naming). |
+| `scripts/` | The actual logic behind config loading, secret validation, and each store's API calls. |
+| `schemas/app-cicd.schema.json` | Schema for a consumer app's `.github/cicd.yml`. |
+| `templates/` | Starter files to copy into a new consumer app repo. |
+| `docs/` | Everything below. |
+
+## Documentation
+
+- [onboarding.md](docs/onboarding.md) — add a new app to the platform
+- [secrets-and-environments.md](docs/secrets-and-environments.md) — full secrets/variables/environments reference
+- [android-signing.md](docs/android-signing.md)
+- [ios-signing.md](docs/ios-signing.md)
+- [google-play.md](docs/google-play.md)
+- [appstore.md](docs/appstore.md)
+- [samsung.md](docs/samsung.md)
+- [huawei.md](docs/huawei.md)
+- [amazon.md](docs/amazon.md)
+- [release-approval.md](docs/release-approval.md) — CI vs CD, production protection, deployment_mode
+- [versioning.md](docs/versioning.md) — how this repo is tagged and what the pin guarantees (and doesn't)
+- [troubleshooting.md](docs/troubleshooting.md)
+- [migration-quransphere.md](docs/migration-quransphere.md) — the concrete QuranSphere cutover, as a worked example
+
+## Design principles this platform follows
+
+- **CI and CD are separate.** A pull request builds and validates; it can never trigger a store deployment, regardless of configuration — this is enforced in `mobile-pipeline.yml`'s job conditions, not by convention.
+- **Nothing is silently skipped.** An enabled store with missing secrets fails the job with the exact secret names it needs, rather than skipping quietly or (worse) pretending to succeed.
+- **No invented credentials.** Every store adapter calls that store's real public API. None of them fabricate a successful deployment.
+- **Signing is separated from deployment.** A build job can produce a signed artifact without ever talking to a store; a deploy job never re-derives signing, it just uploads what the build job already produced.
+- **Per-app configuration, not per-app forks.** Every app's specifics (package id, bundle id, flavor, stores) live in that app's own `.github/cicd.yml`; the platform code itself stays identical across every consumer.

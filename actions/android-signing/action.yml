@@ -1,0 +1,69 @@
+name: Restore Android Signing
+description: >
+  Decodes an Android upload keystore from a secret and writes
+  android/key.properties, matching the standard Flutter
+  `hasReleaseKeystore` Gradle convention (see
+  https://flutter.dev/to/review-gradle-config). Does nothing — and does
+  NOT invent or fall back to debug signing — when the keystore secret is
+  absent; the calling workflow decides whether that's acceptable (it is
+  for a CI-only build, it is not for a production release job).
+
+inputs:
+  working_directory:
+    required: false
+    default: "."
+  keystore_base64:
+    description: Base64-encoded .jks/.keystore file (secrets.ANDROID_KEYSTORE_BASE64)
+    required: false
+    default: ""
+  keystore_password:
+    required: false
+    default: ""
+  key_alias:
+    required: false
+    default: ""
+  key_password:
+    required: false
+    default: ""
+
+outputs:
+  signing_restored:
+    description: "'true' if a release keystore was written, 'false' otherwise"
+    value: ${{ steps.restore.outputs.signing_restored }}
+
+runs:
+  using: composite
+  steps:
+    - name: Restore keystore and key.properties
+      id: restore
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        KEYSTORE_BASE64: ${{ inputs.keystore_base64 }}
+        KEYSTORE_PASSWORD: ${{ inputs.keystore_password }}
+        KEY_ALIAS: ${{ inputs.key_alias }}
+        KEY_PASSWORD: ${{ inputs.key_password }}
+      run: |
+        set -euo pipefail
+        if [ -z "${KEYSTORE_BASE64}" ]; then
+          echo "No ANDROID_KEYSTORE_BASE64 secret provided — skipping release signing setup."
+          echo "signing_restored=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if [ -z "${KEYSTORE_PASSWORD}" ] || [ -z "${KEY_ALIAS}" ] || [ -z "${KEY_PASSWORD}" ]; then
+          echo "::error::ANDROID_KEYSTORE_BASE64 is set but one or more of ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD is missing."
+          exit 1
+        fi
+
+        mkdir -p android
+        echo "${KEYSTORE_BASE64}" | base64 --decode > android/upload-keystore.jks
+
+        cat > android/key.properties <<EOF
+        storePassword=${KEYSTORE_PASSWORD}
+        keyPassword=${KEY_PASSWORD}
+        keyAlias=${KEY_ALIAS}
+        storeFile=upload-keystore.jks
+        EOF
+
+        echo "Release keystore restored to android/upload-keystore.jks"
+        echo "signing_restored=true" >> "$GITHUB_OUTPUT"

@@ -1,0 +1,71 @@
+name: Reusable / Amazon Appstore Deploy
+
+on:
+  workflow_call:
+    inputs:
+      apk_artifact_name:
+        type: string
+        required: true
+      amazon_app_id:
+        type: string
+        required: true
+      target_environment:
+        type: string
+        default: ""
+    secrets:
+      AMAZON_CLIENT_ID:
+        required: false
+      AMAZON_CLIENT_SECRET:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to Amazon Appstore
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target_environment || null }}
+    steps:
+      - name: Validate secrets
+        uses: Shakhawat1610/universal-mobile-cicd/actions/validate-secrets@v1
+        with:
+          store_label: Amazon Appstore
+          mode: all
+          secret_names: AMAZON_CLIENT_ID,AMAZON_CLIENT_SECRET
+          secret_present: >-
+            ${{ secrets.AMAZON_CLIENT_ID != '' }},${{ secrets.AMAZON_CLIENT_SECRET != '' }}
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.apk_artifact_name }}
+          path: ./artifact
+
+      - name: Find APK
+        id: find
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=$(find ./artifact -name "*.apk" | head -1)
+          if [ -z "$apk" ]; then
+            echo "::error::No .apk file found in downloaded artifact '${{ inputs.apk_artifact_name }}'"
+            exit 1
+          fi
+          echo "path=$apk" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout universal-mobile-cicd scripts
+        uses: actions/checkout@v4
+        with:
+          repository: Shakhawat1610/universal-mobile-cicd
+          ref: v1
+          path: .cicd-platform
+
+      - name: Deploy to Amazon Appstore
+        shell: bash
+        env:
+          AMAZON_CLIENT_ID: ${{ secrets.AMAZON_CLIENT_ID }}
+          AMAZON_CLIENT_SECRET: ${{ secrets.AMAZON_CLIENT_SECRET }}
+          AMAZON_APP_ID: ${{ inputs.amazon_app_id }}
+          APK_PATH: ${{ steps.find.outputs.path }}
+        run: python3 .cicd-platform/scripts/store_amazon_deploy.py

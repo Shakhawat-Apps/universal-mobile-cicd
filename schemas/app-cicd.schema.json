@@ -1,0 +1,107 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/Shakhawat1610/universal-mobile-cicd/schemas/app-cicd.schema.json",
+  "title": "Universal Mobile CI/CD app configuration",
+  "description": "Schema for a consumer app's .github/cicd.yml. All fields are optional; unset fields fall back to sensible defaults documented in docs/onboarding.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "app_name": {
+      "type": "string",
+      "description": "Human-readable app name, used in artifact names. Defaults to the repository name."
+    },
+    "working_directory": {
+      "type": "string",
+      "description": "Directory containing pubspec.yaml, relative to the repo root. Default '.'.",
+      "default": "."
+    },
+    "flutter_version": {
+      "type": "string",
+      "description": "Exact Flutter version (e.g. '3.44.6') or channel (stable|beta|dev|master). Pin an exact version for reproducible builds.",
+      "default": "stable"
+    },
+    "android_application_id": {
+      "type": "string",
+      "description": "Android applicationId / Play Store package name, e.g. com.example.app."
+    },
+    "ios_bundle_id": {
+      "type": "string",
+      "description": "iOS bundle identifier, e.g. com.example.app."
+    },
+    "flavor": {
+      "type": "string",
+      "description": "Flutter build flavor, if the app uses one. Empty = no flavor."
+    },
+    "build_mode": {
+      "type": "string",
+      "enum": ["debug", "profile", "release"],
+      "default": "release"
+    },
+    "enabled_platforms": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["android", "ios"] },
+      "description": "Platforms to build. A platform not listed here is never built or deployed to — never silently skipped, simply not requested."
+    },
+    "enabled_stores": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["google_play", "app_store", "samsung", "huawei", "amazon"]
+      },
+      "description": "Stores to deploy to. A store not listed here never runs, regardless of deployment_mode."
+    },
+    "release_track": {
+      "type": "string",
+      "description": "Google Play track (internal|alpha|beta|production or a custom track name), or 'production'/'app-store' to mark an App Store release as a full public release rather than TestFlight.",
+      "default": "internal"
+    },
+    "version_strategy": {
+      "type": "string",
+      "enum": ["pubspec", "run_number", "manual"],
+      "default": "pubspec",
+      "description": "pubspec = use pubspec.yaml's version verbatim. run_number = keep the version name, use the GitHub Actions run number as the build number. manual = use build_name/build_number below."
+    },
+    "build_apk": {
+      "type": "boolean",
+      "default": false,
+      "description": "Also build an APK alongside the AAB (for sideload/testing distribution, or because Amazon Appstore requires one)."
+    },
+    "deployment_mode": {
+      "type": "string",
+      "enum": ["ci-only", "build-only", "deploy-only", "full"],
+      "default": "ci-only",
+      "description": "ci-only = analyze/test only. build-only = also build artifacts. deploy-only = skip CI, build, then deploy. full = CI + build + deploy. Deploy jobs never run on pull_request regardless of this setting."
+    },
+    "artifact_retention_days": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 90,
+      "default": 14
+    },
+    "production_environment": {
+      "type": "string",
+      "default": "production",
+      "description": "GitHub Environment name that production-track deploy jobs run under."
+    },
+    "flutter_analyze_fatal_warnings": { "type": "boolean", "default": false },
+    "flutter_analyze_fatal_infos": { "type": "boolean", "default": false },
+    "run_integration_tests": { "type": "boolean", "default": false },
+    "ios_codesign": {
+      "type": "boolean",
+      "default": false,
+      "description": "Force a signed archive/IPA build even when app_store deployment isn't enabled. Automatically true whenever app_store deployment would run."
+    },
+    "ios_export_method": {
+      "type": "string",
+      "enum": ["app-store", "ad-hoc", "enterprise", "development"],
+      "default": "app-store"
+    },
+    "google_play_rollout_fraction": {
+      "type": ["number", "string"],
+      "description": "0 < fraction <= 1 for a staged production rollout on Google Play. Empty = full rollout."
+    },
+    "samsung_app_id": { "type": "string" },
+    "huawei_app_id": { "type": "string" },
+    "amazon_app_id": { "type": "string" }
+  }
+}

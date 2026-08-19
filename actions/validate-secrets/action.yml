@@ -1,0 +1,47 @@
+name: Validate Store Secrets
+description: >
+  Fails the job with a clear, actionable message naming exactly which
+  secrets are missing, instead of letting a deployment job fail deep
+  inside a store SDK/CLI with an opaque auth error — or worse, silently
+  no-op. Presence must be computed by the CALLING workflow (composite
+  actions cannot read the `secrets` context themselves) and passed in as
+  boolean-ish strings.
+
+inputs:
+  store_label:
+    description: Human-readable store name for the error message, e.g. "Google Play"
+    required: true
+  mode:
+    description: "'all' = every listed secret is required. 'any' = at least one is required (multi-auth-path stores)."
+    required: false
+    default: all
+  secret_names:
+    description: Comma-separated secret names, in the same order as secret_present
+    required: true
+  secret_present:
+    description: Comma-separated true/false flags (e.g. "${{ secrets.X != '' }},${{ secrets.Y != '' }}"), same order as secret_names
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Validate
+      shell: bash
+      env:
+        STORE_LABEL: ${{ inputs.store_label }}
+        MODE: ${{ inputs.mode }}
+        SECRET_NAMES: ${{ inputs.secret_names }}
+        SECRET_PRESENT: ${{ inputs.secret_present }}
+      run: |
+        set -euo pipefail
+        IFS=',' read -ra names <<< "$SECRET_NAMES"
+        IFS=',' read -ra present <<< "$SECRET_PRESENT"
+        if [ "${#names[@]}" -ne "${#present[@]}" ]; then
+          echo "::error::validate-secrets: secret_names and secret_present have different lengths"
+          exit 1
+        fi
+        pairs=()
+        for i in "${!names[@]}"; do
+          pairs+=("${names[$i]}:${present[$i]}")
+        done
+        bash "${GITHUB_ACTION_PATH}/../../scripts/validate_secrets.sh" "$STORE_LABEL" "$MODE" "${pairs[@]}"

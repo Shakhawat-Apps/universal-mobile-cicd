@@ -1,0 +1,84 @@
+name: Setup Flutter
+description: >
+  Installs Flutter (pinned version or channel) and Java, and resolves
+  pub dependencies. Shared by every platform workflow so toolchain setup
+  stays identical across CI, Android, and iOS jobs.
+
+inputs:
+  flutter_version:
+    description: >
+      Exact Flutter version (e.g. "3.44.6") or a channel name
+      (stable | beta | dev | master). Channel names resolve to that
+      channel's latest release; pin an exact version for reproducible
+      builds.
+    required: false
+    default: stable
+  working_directory:
+    description: Directory containing pubspec.yaml
+    required: false
+    default: "."
+  java_version:
+    description: Java version for Android tooling (ignored if setup_java is false)
+    required: false
+    default: "17"
+  setup_java:
+    description: Whether to also install Java (needed for Android builds)
+    required: false
+    default: "true"
+  run_pub_get:
+    description: Whether to run `flutter pub get` after install
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Detect version vs channel
+      id: detect
+      shell: bash
+      run: |
+        set -euo pipefail
+        v="${{ inputs.flutter_version }}"
+        case "$v" in
+          stable|beta|dev|master)
+            echo "is_channel=true" >> "$GITHUB_OUTPUT"
+            ;;
+          *)
+            echo "is_channel=false" >> "$GITHUB_OUTPUT"
+            ;;
+        esac
+
+    - name: Setup Java
+      if: inputs.setup_java == 'true'
+      uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: ${{ inputs.java_version }}
+        cache: gradle
+
+    - name: Setup Flutter (channel)
+      if: steps.detect.outputs.is_channel == 'true'
+      uses: subosito/flutter-action@v2
+      with:
+        channel: ${{ inputs.flutter_version }}
+        cache: true
+
+    - name: Setup Flutter (pinned version)
+      if: steps.detect.outputs.is_channel == 'false'
+      uses: subosito/flutter-action@v2
+      with:
+        flutter-version: ${{ inputs.flutter_version }}
+        cache: true
+
+    - name: Show toolchain versions
+      shell: bash
+      run: |
+        flutter --version
+        dart --version
+        java -version 2>&1 || echo "Java not installed for this job"
+
+    - name: flutter pub get
+      if: inputs.run_pub_get == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      run: flutter pub get

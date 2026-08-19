@@ -1,0 +1,36 @@
+# Copy this file to .github/cicd.yml in your app repo and fill in the
+# fields that apply. Anything you omit falls back to a safe default —
+# see schemas/app-cicd.schema.json for the full field list and
+# docs/onboarding.md for a walkthrough.
+#
+# Nothing in here alone causes a store deployment: deploy jobs also
+# require deployment_mode to be deploy-only/full, the event to not be a
+# pull_request, and the relevant store's secrets to be configured.
+
+app_name: my-app
+working_directory: "."
+flutter_version: "3.44.6"
+
+android_application_id: com.example.myapp
+ios_bundle_id: com.example.myapp
+
+# flavor: production
+build_mode: release
+
+enabled_platforms:
+  - android
+  - ios
+
+# Nothing deploys until you list stores here AND configure their secrets.
+enabled_stores: []
+# enabled_stores:
+#   - google_play
+#   - app_store
+
+release_track: internal   # Google Play track, or app-store/production for a full public release
+version_strategy: pubspec # pubspec | run_number | manual
+build_apk: false          # set true for Amazon Appstore, or if you want a sideload-able APK artifact
+
+deployment_mode: build-only # ci-only | build-only | deploy-only | full
+artifact_retention_days: 14
+production_environment: production

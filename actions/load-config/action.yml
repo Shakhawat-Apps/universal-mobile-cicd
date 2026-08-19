@@ -1,0 +1,148 @@
+name: Load CI/CD Config
+description: >
+  Reads the consumer app's .github/cicd.yml (if present), merges it with
+  explicit workflow_call input overrides, applies defaults, validates the
+  result, and exposes everything downstream jobs need as step outputs.
+
+inputs:
+  config_path:
+    required: false
+    default: .github/cicd.yml
+  app_name: { required: false, default: "" }
+  working_directory: { required: false, default: "" }
+  flutter_version: { required: false, default: "" }
+  android_application_id: { required: false, default: "" }
+  ios_bundle_id: { required: false, default: "" }
+  flavor: { required: false, default: "" }
+  build_mode: { required: false, default: "" }
+  enabled_platforms: { required: false, default: "" }
+  enabled_stores: { required: false, default: "" }
+  release_track: { required: false, default: "" }
+  version_strategy: { required: false, default: "" }
+  build_apk: { required: false, default: "" }
+  deployment_mode: { required: false, default: "" }
+  artifact_retention_days: { required: false, default: "" }
+
+outputs:
+  app_name:
+    description: Resolved app name
+    value: ${{ steps.load.outputs.app_name }}
+  working_directory:
+    description: Resolved working directory
+    value: ${{ steps.load.outputs.working_directory }}
+  flutter_version:
+    description: Resolved Flutter version or channel
+    value: ${{ steps.load.outputs.flutter_version }}
+  android_application_id:
+    description: Resolved Android application id
+    value: ${{ steps.load.outputs.android_application_id }}
+  ios_bundle_id:
+    description: Resolved iOS bundle id
+    value: ${{ steps.load.outputs.ios_bundle_id }}
+  flavor:
+    description: Resolved build flavor
+    value: ${{ steps.load.outputs.flavor }}
+  build_mode:
+    description: Resolved build mode (debug/profile/release)
+    value: ${{ steps.load.outputs.build_mode }}
+  platforms_padded:
+    description: "Comma-padded enabled platforms, e.g. ',android,ios,'"
+    value: ${{ steps.load.outputs.platforms_padded }}
+  stores_padded:
+    description: "Comma-padded enabled stores, e.g. ',google_play,app_store,'"
+    value: ${{ steps.load.outputs.stores_padded }}
+  release_track:
+    description: Resolved release track/channel
+    value: ${{ steps.load.outputs.release_track }}
+  version_strategy:
+    description: Resolved version strategy (pubspec/run_number/manual)
+    value: ${{ steps.load.outputs.version_strategy }}
+  build_apk:
+    description: "'true' if an APK should be built alongside the AAB"
+    value: ${{ steps.load.outputs.build_apk }}
+  artifact_retention_days:
+    description: Resolved artifact retention days
+    value: ${{ steps.load.outputs.artifact_retention_days }}
+  deployment_mode:
+    description: Resolved deployment mode (ci-only/build-only/deploy-only/full)
+    value: ${{ steps.load.outputs.deployment_mode }}
+  deploy_allowed:
+    description: "'true' if store-deploy jobs are permitted to run for this event"
+    value: ${{ steps.load.outputs.deploy_allowed }}
+  target_environment:
+    description: GitHub Environment name for production deploy jobs, or empty
+    value: ${{ steps.load.outputs.target_environment }}
+  flutter_analyze_fatal_warnings:
+    description: "'true' if flutter analyze should fail on warnings"
+    value: ${{ steps.load.outputs.flutter_analyze_fatal_warnings }}
+  flutter_analyze_fatal_infos:
+    description: "'true' if flutter analyze should fail on info-level issues"
+    value: ${{ steps.load.outputs.flutter_analyze_fatal_infos }}
+  ios_codesign:
+    description: "'true' if the iOS build job should codesign/archive instead of --no-codesign"
+    value: ${{ steps.load.outputs.ios_codesign }}
+  ios_export_method:
+    description: iOS export method (app-store/ad-hoc/enterprise/development)
+    value: ${{ steps.load.outputs.ios_export_method }}
+  google_play_rollout_fraction:
+    description: Staged rollout fraction for Google Play production releases, or empty for full rollout
+    value: ${{ steps.load.outputs.google_play_rollout_fraction }}
+  samsung_app_id:
+    description: Samsung Galaxy Store application id
+    value: ${{ steps.load.outputs.samsung_app_id }}
+  huawei_app_id:
+    description: Huawei AppGallery application id
+    value: ${{ steps.load.outputs.huawei_app_id }}
+  amazon_app_id:
+    description: Amazon Appstore application id
+    value: ${{ steps.load.outputs.amazon_app_id }}
+  run_integration_tests:
+    description: "'true' if the integration test job should run"
+    value: ${{ steps.load.outputs.run_integration_tests }}
+
+runs:
+  using: composite
+  steps:
+    - name: Ensure PyYAML is available
+      shell: bash
+      run: python3 -c "import yaml" 2>/dev/null || pip install --quiet PyYAML
+
+    - name: Load and merge configuration
+      id: load
+      shell: bash
+      env:
+        CICD_CONFIG_PATH: ${{ inputs.config_path }}
+        IN_APP_NAME: ${{ inputs.app_name }}
+        IN_WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        IN_FLUTTER_VERSION: ${{ inputs.flutter_version }}
+        IN_ANDROID_APPLICATION_ID: ${{ inputs.android_application_id }}
+        IN_IOS_BUNDLE_ID: ${{ inputs.ios_bundle_id }}
+        IN_FLAVOR: ${{ inputs.flavor }}
+        IN_BUILD_MODE: ${{ inputs.build_mode }}
+        IN_ENABLED_PLATFORMS: ${{ inputs.enabled_platforms }}
+        IN_ENABLED_STORES: ${{ inputs.enabled_stores }}
+        IN_RELEASE_TRACK: ${{ inputs.release_track }}
+        IN_VERSION_STRATEGY: ${{ inputs.version_strategy }}
+        IN_BUILD_APK: ${{ inputs.build_apk }}
+        IN_DEPLOYMENT_MODE: ${{ inputs.deployment_mode }}
+        IN_ARTIFACT_RETENTION_DAYS: ${{ inputs.artifact_retention_days }}
+        GITHUB_EVENT_NAME: ${{ github.event_name }}
+      run: python3 "${GITHUB_ACTION_PATH}/../../scripts/load_config.py"
+
+    - name: Summary
+      shell: bash
+      run: |
+        {
+          echo "### CI/CD configuration resolved"
+          echo ""
+          echo "| field | value |"
+          echo "|---|---|"
+          echo "| app_name | ${{ steps.load.outputs.app_name }} |"
+          echo "| flutter_version | ${{ steps.load.outputs.flutter_version }} |"
+          echo "| platforms | ${{ steps.load.outputs.platforms_padded }} |"
+          echo "| stores | ${{ steps.load.outputs.stores_padded }} |"
+          echo "| deployment_mode | ${{ steps.load.outputs.deployment_mode }} |"
+          echo "| deploy_allowed | ${{ steps.load.outputs.deploy_allowed }} |"
+          echo "| release_track | ${{ steps.load.outputs.release_track }} |"
+          echo "| target_environment | ${{ steps.load.outputs.target_environment }} |"
+        } >> "$GITHUB_STEP_SUMMARY"

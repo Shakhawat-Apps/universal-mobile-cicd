@@ -1,0 +1,126 @@
+name: Reusable / Google Play Deploy
+
+on:
+  workflow_call:
+    inputs:
+      android_application_id:
+        type: string
+        required: true
+      aab_artifact_name:
+        type: string
+        required: true
+      release_track:
+        description: internal | alpha | beta | production (or a custom track name configured in Play Console)
+        type: string
+        default: internal
+      rollout_fraction:
+        description: "0 < fraction <= 1 for a staged production rollout; empty = full rollout"
+        type: string
+        default: ""
+      target_environment:
+        description: GitHub Environment to run this job under (empty = none)
+        type: string
+        default: ""
+    secrets:
+      GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:
+        description: Fallback long-lived service-account key (JSON). Prefer WIF below.
+        required: false
+      GOOGLE_PLAY_WIF_PROVIDER:
+        description: "Workload Identity Federation provider resource name, e.g. projects/123/locations/global/workloadIdentityPools/pool/providers/provider"
+        required: false
+      GOOGLE_PLAY_WIF_SERVICE_ACCOUNT:
+        description: Service account email to impersonate via WIF
+        required: false
+
+permissions:
+  contents: read
+  id-token: write # required for Workload Identity Federation
+
+jobs:
+  deploy:
+    name: Deploy to Google Play (${{ inputs.release_track }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target_environment || null }}
+    steps:
+      - name: Validate auth configuration
+        shell: bash
+        env:
+          HAS_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON != '' }}
+          HAS_WIF_PROVIDER: ${{ secrets.GOOGLE_PLAY_WIF_PROVIDER != '' }}
+          HAS_WIF_SA: ${{ secrets.GOOGLE_PLAY_WIF_SERVICE_ACCOUNT != '' }}
+        run: |
+          set -euo pipefail
+          wif_complete="false"
+          if [ "$HAS_WIF_PROVIDER" = "true" ] && [ "$HAS_WIF_SA" = "true" ]; then
+            wif_complete="true"
+          fi
+          if [ "$wif_complete" = "false" ] && [ "$HAS_JSON" != "true" ]; then
+            echo "::error::Google Play deployment is enabled but no auth is configured."
+            echo "::error::Provide EITHER (GOOGLE_PLAY_WIF_PROVIDER and GOOGLE_PLAY_WIF_SERVICE_ACCOUNT) for Workload Identity Federation (preferred), OR GOOGLE_PLAY_SERVICE_ACCOUNT_JSON as a fallback."
+            echo "::error::See docs/google-play.md in universal-mobile-cicd."
+            exit 1
+          fi
+          if [ "$HAS_WIF_PROVIDER" != "$HAS_WIF_SA" ]; then
+            echo "::error::Only one of GOOGLE_PLAY_WIF_PROVIDER / GOOGLE_PLAY_WIF_SERVICE_ACCOUNT is set — Workload Identity Federation needs both."
+            exit 1
+          fi
+          echo "wif_complete=$wif_complete" >> "$GITHUB_ENV"
+
+      - name: Download AAB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.aab_artifact_name }}
+          path: ./artifact
+
+      - name: Authenticate via Workload Identity Federation
+        if: env.wif_complete == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GOOGLE_PLAY_WIF_PROVIDER }}
+          service_account: ${{ secrets.GOOGLE_PLAY_WIF_SERVICE_ACCOUNT }}
+
+      - name: Authenticate via service account JSON key (fallback)
+        if: env.wif_complete != 'true'
+        shell: bash
+        env:
+          KEY_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          echo "$KEY_JSON" > "$RUNNER_TEMP/gplay-key.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/gplay-key.json" >> "$GITHUB_ENV"
+
+      - name: Install Google API client
+        run: pip install --quiet google-api-python-client google-auth
+
+      - name: Checkout universal-mobile-cicd scripts
+        uses: actions/checkout@v4
+        with:
+          repository: Shakhawat1610/universal-mobile-cicd
+          ref: v1
+          path: .cicd-platform
+
+      - name: Find AAB
+        id: find
+        shell: bash
+        run: |
+          set -euo pipefail
+          aab=$(find ./artifact -name "*.aab" | head -1)
+          if [ -z "$aab" ]; then
+            echo "::error::No .aab file found in downloaded artifact '${{ inputs.aab_artifact_name }}'"
+            exit 1
+          fi
+          echo "path=$aab" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to Google Play
+        shell: bash
+        env:
+          ANDROID_APPLICATION_ID: ${{ inputs.android_application_id }}
+          AAB_PATH: ${{ steps.find.outputs.path }}
+          RELEASE_TRACK: ${{ inputs.release_track }}
+          ROLLOUT_FRACTION: ${{ inputs.rollout_fraction }}
+        run: python3 .cicd-platform/scripts/store_google_play_deploy.py
+
+      - name: Clean up credentials
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/gplay-key.json"

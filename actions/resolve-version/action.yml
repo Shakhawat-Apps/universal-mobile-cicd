@@ -1,0 +1,85 @@
+name: Resolve Version
+description: >
+  Determines the Android versionCode/versionName and iOS
+  CFBundleVersion/CFBundleShortVersionString for this build, according to
+  the app's chosen version strategy. Never mutates pubspec.yaml in the
+  checkout — it only computes --build-name/--build-number overrides
+  passed to `flutter build`, so a build never leaves an app repo dirty.
+
+inputs:
+  working_directory:
+    required: false
+    default: "."
+  version_strategy:
+    description: >
+      pubspec       - use pubspec.yaml's version/build-number exactly as authored (default)
+      run_number    - keep pubspec.yaml's version name, override the build number with the GitHub Actions run number
+      manual        - use the explicit build_name/build_number inputs
+    required: false
+    default: pubspec
+  build_name:
+    description: Used only when version_strategy = manual
+    required: false
+    default: ""
+  build_number:
+    description: Used only when version_strategy = manual
+    required: false
+    default: ""
+
+outputs:
+  build_name:
+    description: Resolved build name (version name), empty if pubspec.yaml's should be used unmodified
+    value: ${{ steps.resolve.outputs.build_name }}
+  build_number:
+    description: Resolved build number, empty if pubspec.yaml's should be used unmodified
+    value: ${{ steps.resolve.outputs.build_number }}
+  build_args:
+    description: Ready-to-use "--build-name=X --build-number=Y" string (empty means "let flutter build read pubspec.yaml unmodified")
+    value: ${{ steps.resolve.outputs.build_args }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve version
+      id: resolve
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        STRATEGY: ${{ inputs.version_strategy }}
+        MANUAL_NAME: ${{ inputs.build_name }}
+        MANUAL_NUMBER: ${{ inputs.build_number }}
+        RUN_NUMBER: ${{ github.run_number }}
+      run: |
+        set -euo pipefail
+        pubspec_version=$(grep -E '^version:' pubspec.yaml | head -1 | sed 's/version:[[:space:]]*//')
+        pubspec_name="${pubspec_version%%+*}"
+        pubspec_number="${pubspec_version##*+}"
+
+        case "$STRATEGY" in
+          pubspec)
+            echo "build_name=" >> "$GITHUB_OUTPUT"
+            echo "build_number=" >> "$GITHUB_OUTPUT"
+            echo "build_args=" >> "$GITHUB_OUTPUT"
+            echo "Using pubspec.yaml version as-is: $pubspec_version"
+            ;;
+          run_number)
+            echo "build_name=$pubspec_name" >> "$GITHUB_OUTPUT"
+            echo "build_number=$RUN_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "build_args=--build-name=$pubspec_name --build-number=$RUN_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "Using pubspec name $pubspec_name with run-number build number $RUN_NUMBER"
+            ;;
+          manual)
+            if [ -z "$MANUAL_NAME" ] || [ -z "$MANUAL_NUMBER" ]; then
+              echo "::error::version_strategy=manual requires both build_name and build_number inputs"
+              exit 1
+            fi
+            echo "build_name=$MANUAL_NAME" >> "$GITHUB_OUTPUT"
+            echo "build_number=$MANUAL_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "build_args=--build-name=$MANUAL_NAME --build-number=$MANUAL_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "Using manual version $MANUAL_NAME+$MANUAL_NUMBER"
+            ;;
+          *)
+            echo "::error::Unknown version_strategy '$STRATEGY' (expected pubspec | run_number | manual)"
+            exit 1
+            ;;
+        esac
