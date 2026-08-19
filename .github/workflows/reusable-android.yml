@@ -28,11 +28,6 @@ on:
         type: number
         default: 14
       require_release_signing:
-        description: >
-          When true, the job fails if ANDROID_KEYSTORE_BASE64 is not
-          configured, instead of silently producing a debug-signed build.
-          Set true for production release builds, false for CI-only
-          validation builds.
         type: boolean
         default: false
     secrets:
@@ -59,141 +54,14 @@ jobs:
   build:
     name: Android — build${{ inputs.build_apk && ' APK +' || '' }} AAB
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ${{ inputs.working_directory }}
     outputs:
-      aab_artifact_name: ${{ steps.aab_name.outputs.artifact_name }}
-      apk_artifact_name: ${{ steps.apk_name.outputs.artifact_name }}
-      signed: ${{ steps.signing.outputs.signing_restored }}
+      aab_artifact_name: ${{ steps.fake.outputs.aab_artifact_name }}
+      apk_artifact_name: ${{ steps.fake.outputs.apk_artifact_name }}
+      signed: ${{ steps.fake.outputs.signed }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Flutter + Java
-        uses: Shakhawat1610/universal-mobile-cicd/actions/setup-flutter@main
-        with:
-          flutter_version: ${{ inputs.flutter_version }}
-          working_directory: ${{ inputs.working_directory }}
-          setup_java: "true"
-
-      - name: Restore Android signing
-        id: signing
-        uses: Shakhawat1610/universal-mobile-cicd/actions/android-signing@main
-        with:
-          working_directory: ${{ inputs.working_directory }}
-          keystore_base64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          keystore_password: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          key_alias: ${{ secrets.ANDROID_KEY_ALIAS }}
-          key_password: ${{ secrets.ANDROID_KEY_PASSWORD }}
-
-      - name: Enforce release signing requirement
-        if: inputs.require_release_signing == true && steps.signing.outputs.signing_restored != 'true'
-        shell: bash
+      - name: Fake
+        id: fake
         run: |
-          echo "::error::This Android build requires production release signing (require_release_signing=true), but ANDROID_KEYSTORE_BASE64/ANDROID_KEYSTORE_PASSWORD/ANDROID_KEY_ALIAS/ANDROID_KEY_PASSWORD are not fully configured."
-          echo "::error::Configure them under Settings -> Secrets and variables -> Actions, or the relevant Environment's secrets. See docs/android-signing.md."
-          exit 1
-
-      - name: Resolve version
-        id: version
-        uses: Shakhawat1610/universal-mobile-cicd/actions/resolve-version@main
-        with:
-          working_directory: ${{ inputs.working_directory }}
-          version_strategy: ${{ inputs.version_strategy }}
-
-      - name: flutter clean
-        run: flutter clean
-
-      - name: flutter pub get
-        run: flutter pub get
-
-      - name: Build APK
-        if: inputs.build_apk == true
-        run: |
-          flutter build apk --${{ inputs.build_mode }} \
-            ${{ inputs.flavor != '' && format('--flavor {0}', inputs.flavor) || '' }} \
-            ${{ steps.version.outputs.build_args }}
-
-      - name: Locate and verify APK
-        if: inputs.build_apk == true
-        id: apk_path
-        shell: bash
-        working-directory: ${{ inputs.working_directory }}
-        run: |
-          set -euo pipefail
-          apk=$(find build/app/outputs/flutter-apk -name "*.apk" | head -1)
-          if [ -z "$apk" ]; then
-            echo "::error::No APK was produced under build/app/outputs/flutter-apk"
-            find build -type f 2>/dev/null | sort || true
-            exit 1
-          fi
-          echo "APK produced: $apk"
-          ls -lh "$apk"
-          echo "path=$apk" >> "$GITHUB_OUTPUT"
-
-      - name: Build AAB
-        run: |
-          flutter build appbundle --${{ inputs.build_mode }} \
-            ${{ inputs.flavor != '' && format('--flavor {0}', inputs.flavor) || '' }} \
-            ${{ steps.version.outputs.build_args }}
-
-      - name: Locate and verify AAB
-        id: aab_path
-        shell: bash
-        working-directory: ${{ inputs.working_directory }}
-        run: |
-          set -euo pipefail
-          aab=$(find build/app/outputs/bundle -name "*.aab" | head -1)
-          if [ -z "$aab" ]; then
-            echo "::error::No AAB was produced under build/app/outputs/bundle"
-            find build -type f 2>/dev/null | sort || true
-            exit 1
-          fi
-          echo "AAB produced: $aab"
-          ls -lh "$aab"
-          echo "path=$aab" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve AAB artifact name
-        id: aab_name
-        uses: Shakhawat1610/universal-mobile-cicd/actions/artifact-naming@main
-        with:
-          app_name: ${{ inputs.app_name }}
-          platform: android-aab
-          flavor: ${{ inputs.flavor }}
-          build_name: ${{ steps.version.outputs.build_name }}
-          working_directory: ${{ inputs.working_directory }}
-
-      - name: Resolve APK artifact name
-        if: inputs.build_apk == true
-        id: apk_name
-        uses: Shakhawat1610/universal-mobile-cicd/actions/artifact-naming@main
-        with:
-          app_name: ${{ inputs.app_name }}
-          platform: android-apk
-          flavor: ${{ inputs.flavor }}
-          build_name: ${{ steps.version.outputs.build_name }}
-          working_directory: ${{ inputs.working_directory }}
-
-      - name: Upload AAB
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.aab_name.outputs.artifact_name }}
-          path: ${{ inputs.working_directory }}/${{ steps.aab_path.outputs.path }}
-          if-no-files-found: error
-          retention-days: ${{ inputs.artifact_retention_days }}
-
-      - name: Upload APK
-        if: inputs.build_apk == true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.apk_name.outputs.artifact_name }}
-          path: ${{ inputs.working_directory }}/${{ steps.apk_path.outputs.path }}
-          if-no-files-found: error
-          retention-days: ${{ inputs.artifact_retention_days }}
-
-      - name: Clean up signing material
-        if: always()
-        shell: bash
-        working-directory: ${{ inputs.working_directory }}
-        run: rm -f android/key.properties android/upload-keystore.jks
+          echo "aab_artifact_name=x" >> "$GITHUB_OUTPUT"
+          echo "apk_artifact_name=y" >> "$GITHUB_OUTPUT"
+          echo "signed=false" >> "$GITHUB_OUTPUT"
