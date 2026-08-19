@@ -6,22 +6,23 @@ description: >
 
 inputs:
   config_path:
+    description: Path to the consumer app's cicd.yml
     required: false
     default: .github/cicd.yml
-  app_name: { required: false, default: "" }
-  working_directory: { required: false, default: "" }
-  flutter_version: { required: false, default: "" }
-  android_application_id: { required: false, default: "" }
-  ios_bundle_id: { required: false, default: "" }
-  flavor: { required: false, default: "" }
-  build_mode: { required: false, default: "" }
-  enabled_platforms: { required: false, default: "" }
-  enabled_stores: { required: false, default: "" }
-  release_track: { required: false, default: "" }
-  version_strategy: { required: false, default: "" }
-  build_apk: { required: false, default: "" }
-  deployment_mode: { required: false, default: "" }
-  artifact_retention_days: { required: false, default: "" }
+  app_name: { description: "Override: app name", required: false, default: "" }
+  working_directory: { description: "Override: working directory", required: false, default: "" }
+  flutter_version: { description: "Override: Flutter version/channel", required: false, default: "" }
+  android_application_id: { description: "Override: Android application id", required: false, default: "" }
+  ios_bundle_id: { description: "Override: iOS bundle id", required: false, default: "" }
+  flavor: { description: "Override: build flavor", required: false, default: "" }
+  build_mode: { description: "Override: build mode", required: false, default: "" }
+  enabled_platforms: { description: "Override: comma-separated enabled platforms", required: false, default: "" }
+  enabled_stores: { description: "Override: comma-separated enabled stores", required: false, default: "" }
+  release_track: { description: "Override: release track/channel", required: false, default: "" }
+  version_strategy: { description: "Override: version strategy", required: false, default: "" }
+  build_apk: { description: "Override: whether to also build an APK", required: false, default: "" }
+  deployment_mode: { description: "Override: deployment mode", required: false, default: "" }
+  artifact_retention_days: { description: "Override: artifact retention days", required: false, default: "" }
 
 outputs:
   app_name:
@@ -126,7 +127,10 @@ runs:
         IN_BUILD_APK: ${{ inputs.build_apk }}
         IN_DEPLOYMENT_MODE: ${{ inputs.deployment_mode }}
         IN_ARTIFACT_RETENTION_DAYS: ${{ inputs.artifact_retention_days }}
-        GITHUB_EVENT_NAME: ${{ github.event_name }}
+      # GITHUB_EVENT_NAME is already provided ambiently by the runner for
+      # every step — GITHUB_*-prefixed env var names are reserved and
+      # cannot be set/overridden here (doing so is a hard validation
+      # error, not a silent no-op).
       run: python3 "${GITHUB_ACTION_PATH}/../../scripts/load_config.py"
 
     - name: Summary
