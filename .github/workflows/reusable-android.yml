@@ -30,14 +30,6 @@ on:
       require_release_signing:
         type: boolean
         default: false
-    outputs:
-      aab_artifact_name:
-        value: ${{ jobs.build.outputs.aab_artifact_name }}
-      apk_artifact_name:
-        value: ${{ jobs.build.outputs.apk_artifact_name }}
-      signed:
-        value: ${{ jobs.build.outputs.signed }}
-
 permissions:
   contents: read
 
