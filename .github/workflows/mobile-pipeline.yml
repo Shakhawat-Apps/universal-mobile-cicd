@@ -88,9 +88,7 @@ jobs:
     name: Android build
     needs: config
     if: needs.config.result == 'success'
-    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-android-v2.yml@main
-    with:
-      app_name: ${{ needs.config.outputs.app_name }}
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-flutter-ci.yml@main
 
   # ios_build and all 5 deploy adapters temporarily removed for this
   # bisection push.
