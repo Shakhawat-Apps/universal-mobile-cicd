@@ -166,7 +166,12 @@ def main() -> int:
     is_pr = os.environ.get("GITHUB_EVENT_NAME", "") == "pull_request"
     deploy_allowed = merged["deployment_mode"] in ("deploy-only", "full") and not is_pr
     is_production_release = merged["release_track"].strip().lower() in PRODUCTION_TRACK_NAMES
-    target_environment = merged["production_environment"] if is_production_release else ""
+    # Always a non-empty name: GitHub's `environment:` job key does not
+    # reliably accept an empty-string/null expression result, so
+    # non-production deploys target a separate, unprotected environment
+    # rather than "no environment" (GitHub auto-creates an environment
+    # with no protection rules the first time it's referenced).
+    target_environment = merged["production_environment"] if is_production_release else "non-production"
 
     def padded(values: list) -> str:
         # ",android,ios," so callers can safely do

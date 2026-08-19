@@ -15,7 +15,7 @@ on:
         required: true
       target_environment:
         type: string
-        default: ""
+        default: "non-production"
     secrets:
       SAMSUNG_SERVICE_ACCOUNT_ID:
         required: false
@@ -31,7 +31,7 @@ jobs:
   deploy:
     name: Deploy to Samsung Galaxy Store
     runs-on: ubuntu-latest
-    environment: ${{ inputs.target_environment || null }}
+    environment: ${{ inputs.target_environment }}
     steps:
       - name: Validate secrets
         uses: Shakhawat1610/universal-mobile-cicd/actions/validate-secrets@v1

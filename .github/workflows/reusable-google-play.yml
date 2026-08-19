@@ -18,9 +18,9 @@ on:
         type: string
         default: ""
       target_environment:
-        description: GitHub Environment to run this job under (empty = none)
+        description: GitHub Environment to run this job under
         type: string
-        default: ""
+        default: "non-production"
     secrets:
       GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:
         description: Fallback long-lived service-account key (JSON). Prefer WIF below.
@@ -40,7 +40,7 @@ jobs:
   deploy:
     name: Deploy to Google Play (${{ inputs.release_track }})
     runs-on: ubuntu-latest
-    environment: ${{ inputs.target_environment || null }}
+    environment: ${{ inputs.target_environment }}
     steps:
       - name: Validate auth configuration
         shell: bash
