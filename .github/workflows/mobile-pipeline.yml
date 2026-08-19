@@ -4,36 +4,15 @@ on:
   workflow_call:
 
 jobs:
-  config:
-    name: Load configuration
+  probe:
+    name: Probe composite action access
     runs-on: ubuntu-latest
-    outputs:
-      app_name: ${{ steps.cfg.outputs.app_name }}
-      working_directory: ${{ steps.cfg.outputs.working_directory }}
-      flutter_version: ${{ steps.cfg.outputs.flutter_version }}
-      android_application_id: ${{ steps.cfg.outputs.android_application_id }}
-      ios_bundle_id: ${{ steps.cfg.outputs.ios_bundle_id }}
-      flavor: ${{ steps.cfg.outputs.flavor }}
-      build_mode: ${{ steps.cfg.outputs.build_mode }}
-      platforms_padded: ${{ steps.cfg.outputs.platforms_padded }}
-      stores_padded: ${{ steps.cfg.outputs.stores_padded }}
-      release_track: ${{ steps.cfg.outputs.release_track }}
-      version_strategy: ${{ steps.cfg.outputs.version_strategy }}
-      build_apk: ${{ steps.cfg.outputs.build_apk }}
-      artifact_retention_days: ${{ steps.cfg.outputs.artifact_retention_days }}
-      deployment_mode: ${{ steps.cfg.outputs.deployment_mode }}
-      deploy_allowed: ${{ steps.cfg.outputs.deploy_allowed }}
-      target_environment: ${{ steps.cfg.outputs.target_environment }}
-      flutter_analyze_fatal_warnings: ${{ steps.cfg.outputs.flutter_analyze_fatal_warnings }}
-      flutter_analyze_fatal_infos: ${{ steps.cfg.outputs.flutter_analyze_fatal_infos }}
-      ios_codesign: ${{ steps.cfg.outputs.ios_codesign }}
-      ios_export_method: ${{ steps.cfg.outputs.ios_export_method }}
-      google_play_rollout_fraction: ${{ steps.cfg.outputs.google_play_rollout_fraction }}
-      samsung_app_id: ${{ steps.cfg.outputs.samsung_app_id }}
-      huawei_app_id: ${{ steps.cfg.outputs.huawei_app_id }}
-      amazon_app_id: ${{ steps.cfg.outputs.amazon_app_id }}
-      run_integration_tests: ${{ steps.cfg.outputs.run_integration_tests }}
     steps:
-      - name: Fake config
-        id: cfg
-        run: echo "app_name=x" >> "$GITHUB_OUTPUT"
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Try setup-flutter composite action
+        uses: Shakhawat1610/universal-mobile-cicd/actions/setup-flutter@main
+        with:
+          flutter_version: stable
+          setup_java: "false"
+          run_pub_get: "false"
