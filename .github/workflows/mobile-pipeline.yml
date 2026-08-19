@@ -85,9 +85,9 @@ jobs:
   # code. Restored before finalizing.
 
   android_build:
-    name: Android build
+    name: CI
     needs: config
-    if: needs.config.result == 'success'
+    if: needs.config.result == 'success' && needs.config.outputs.deployment_mode != 'deploy-only'
     uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-flutter-ci.yml@main
 
   # ios_build and all 5 deploy adapters temporarily removed for this
