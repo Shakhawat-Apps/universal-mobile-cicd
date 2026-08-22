@@ -11,6 +11,8 @@
 
 `deploy-only` still builds — there is intentionally no "redeploy a previously built artifact without rebuilding" path in this platform yet; every deploy uploads a binary this same run just produced. Use `deploy-only` to skip the analyze/test gate on a run you've already validated elsewhere, not to reuse an old build.
 
+**Maintainer note**: `android_build`/`ios_build` depend on `ci` and check `needs.ci.result == 'success' || needs.ci.result == 'skipped'`. GitHub Actions auto-skips a job when *any* of its `needs` was itself skipped, before your `if:` is even evaluated — so without `always()` in front of that expression, `deploy-only` mode (which deliberately skips `ci`) would silently skip the build jobs too, never producing an artifact to deploy. This was a real bug found via real-run testing, now fixed with `if: always() && ...` on both build jobs. Don't remove the `always()`.
+
 ## Deploy is never allowed on a pull_request
 
 Every deploy job's `if:` condition requires `deploy_allowed`, which `load_config.py` computes as:
