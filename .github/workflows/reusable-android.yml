@@ -70,6 +70,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # GitHub-hosted ubuntu-latest runners ship ~14GB free, which a large
+      # Flutter app's Gradle/R8 release bundle step can exhaust (confirmed
+      # by a real "No space left on device" failure during validation on
+      # QuranSphere — a large app with substantial bundled audio/asset
+      # content). None of the directories removed here are used by a
+      # Flutter/Android/Gradle build; this only reclaims space the build
+      # would never touch otherwise.
+      - name: Free disk space
+        shell: bash
+        run: |
+          echo "Disk space before cleanup:"
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /usr/local/lib/android/sdk/system-images \
+            /usr/local/share/powershell /usr/local/share/chromium 2>/dev/null || true
+          docker image prune -af >/dev/null 2>&1 || true
+          echo "Disk space after cleanup:"
+          df -h /
+
       - name: Setup Flutter + Java
         uses: Shakhawat1610/universal-mobile-cicd/actions/setup-flutter@v1
         with:
