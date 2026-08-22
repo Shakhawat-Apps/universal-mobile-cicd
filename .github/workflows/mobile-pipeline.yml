@@ -103,7 +103,15 @@ jobs:
   android_build:
     name: Android build
     needs: [config, ci]
+    # always() is required here: GitHub Actions auto-skips a job whose
+    # needs include a SKIPPED job, before even evaluating a custom if: —
+    # and `ci` is deliberately skipped in deploy-only mode. always()
+    # forces this expression to actually be evaluated; the explicit
+    # result checks below still enforce the real gating (config must
+    # have succeeded, ci must have succeeded-or-been-skipped, never
+    # failed).
     if: |
+      always() &&
       needs.config.result == 'success' &&
       (needs.ci.result == 'success' || needs.ci.result == 'skipped') &&
       needs.config.outputs.deployment_mode != 'ci-only' &&
@@ -124,7 +132,11 @@ jobs:
   ios_build:
     name: iOS build
     needs: [config, ci]
+    # See the NOTE on android_build's if: above — always() is required
+    # for this job to run when `ci` was deliberately skipped
+    # (deploy-only mode).
     if: |
+      always() &&
       needs.config.result == 'success' &&
       (needs.ci.result == 'success' || needs.ci.result == 'skipped') &&
       needs.config.outputs.deployment_mode != 'ci-only' &&
