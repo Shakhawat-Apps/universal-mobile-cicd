@@ -10,6 +10,14 @@ This means GitHub couldn't resolve the workflow-call graph at all — it's not y
 
 If you hit a `startup_failure` with none of the above present, bisect: strip the workflow down to the smallest job graph that still fails, using `gh workflow run` + `gh run view --json status,conclusion` in a loop, changing one thing at a time. `gh workflow run`'s response is sometimes a synchronous 422 with a genuinely useful message (as it was for the `GITHUB_EVENT_NAME` case above) — check that first before resorting to bisection.
 
+## A job silently never runs — no failure, it just shows `skipped` when you expected it to run
+
+Check whether that job's `needs:` list includes a job that was itself `skipped` (not failed). GitHub Actions auto-skips a job whenever *any* job in its `needs:` was skipped, **before your job's own `if:` condition is even evaluated** — a custom `if:` does not override this by itself. This bit `android_build`/`ios_build` in `mobile-pipeline.yml`: they `needs: [config, ci]` and are supposed to run whenever `ci` succeeded *or was deliberately skipped* (`deploy-only` mode skips `ci` on purpose), but without `always()` in the `if:`, GitHub skipped them the instant it saw `ci` was skipped, regardless of what the condition actually checked. Fix: put `always() && ...` at the front of the `if:` expression, then let the rest of the expression do the real gating (see the comments on those two jobs in `mobile-pipeline.yml`). Only add `always()` where you actually want to survive a skipped/failed dependency — don't add it reflexively, since it also means a job with `always()` will attempt to run even after a dependency *failed*, unless your explicit condition checks for that too (as this platform's `android_build`/`ios_build` do).
+
+## GitHub-hosted runner build fails with "No space left on device"
+
+Seen for real during validation on a large Flutter app (QuranSphere) — `ubuntu-latest` runners ship with ~14GB free, which Gradle/R8 release-bundle packaging for an app with substantial bundled assets can exceed. `reusable-android.yml` now reclaims space (unused dotnet/Haskell toolchains, Android emulator system images, PowerShell, Chromium, dangling Docker images — none of which a Flutter/Gradle build touches) as its first real step. If you still hit this on an even larger app, the same step is the place to extend — GitHub-hosted runners can't be given more disk, so the only lever is freeing what's already there or moving to a self-hosted/larger runner.
+
 ## "X deployment is enabled but required secrets are not configured"
 
 Exactly what it says — one or more of the secrets that store needs aren't set. The error names them by exact secret name. See [secrets-and-environments.md](secrets-and-environments.md) and the relevant per-store doc.

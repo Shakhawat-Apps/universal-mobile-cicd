@@ -59,6 +59,19 @@ See [docs/onboarding.md](docs/onboarding.md). In short:
 - [troubleshooting.md](docs/troubleshooting.md)
 - [migration-quransphere.md](docs/migration-quransphere.md) — the concrete QuranSphere cutover, as a worked example
 
+## Validating changes to this repo
+
+Before pushing a change to any workflow/action/script:
+
+```bash
+python3 -c "import yaml,glob; [yaml.safe_load(open(f, encoding='utf-8')) for f in glob.glob('.github/workflows/*.yml')+glob.glob('actions/*/action.yml')]"
+python3 scripts/validate_workflow_graph.py   # cross-checks every uses:/with: against the target's declared inputs
+python3 -m py_compile scripts/*.py
+bash -n scripts/*.sh
+```
+
+None of this replaces a real run — reusable-workflow bugs (reserved env var names, permission entitlement issues, `needs:`/`always()` skip semantics) routinely pass YAML/schema validation and only surface when GitHub actually resolves the call graph. See [docs/troubleshooting.md](docs/troubleshooting.md) for the specific failure modes found and fixed this way during this platform's own validation.
+
 ## Design principles this platform follows
 
 - **CI and CD are separate.** A pull request builds and validates; it can never trigger a store deployment, regardless of configuration — this is enforced in `mobile-pipeline.yml`'s job conditions, not by convention.
