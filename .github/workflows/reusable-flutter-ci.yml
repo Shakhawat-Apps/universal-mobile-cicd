@@ -52,7 +52,12 @@ jobs:
           setup_java: "false"
 
       - name: Check formatting
-        run: dart format --output=none --set-exit-if-changed lib
+        shell: bash
+        run: |
+          if ! dart format --output=none --set-exit-if-changed lib; then
+            echo "::error title=Application code quality (not a platform issue)::One or more files in lib/ are not dart-format-clean. This is a finding about this app's checked-in source, not about the CI/CD platform — run 'dart format lib' in the app repo and commit the result to fix it."
+            exit 1
+          fi
 
       - name: Analyze
         shell: bash
@@ -60,7 +65,7 @@ jobs:
           FATAL_WARNINGS: ${{ inputs.flutter_analyze_fatal_warnings }}
           FATAL_INFOS: ${{ inputs.flutter_analyze_fatal_infos }}
         run: |
-          set -euo pipefail
+          set -o pipefail
           args=()
           if [ "$FATAL_WARNINGS" != "true" ]; then
             args+=(--no-fatal-warnings)
@@ -69,10 +74,18 @@ jobs:
             args+=(--no-fatal-infos)
           fi
           echo "Running: flutter analyze ${args[*]}"
-          flutter analyze "${args[@]}"
+          if ! flutter analyze "${args[@]}"; then
+            echo "::error title=Application code quality (not a platform issue)::flutter analyze reported issues in this app's source. This is a finding about the app's code, not about the CI/CD platform — fix the reported issues in the app repo."
+            exit 1
+          fi
 
       - name: Run tests
-        run: flutter test --reporter expanded
+        shell: bash
+        run: |
+          if ! flutter test --reporter expanded; then
+            echo "::error title=Application code quality (not a platform issue)::One or more tests failed in this app's test suite. This is a finding about the app's code, not about the CI/CD platform."
+            exit 1
+          fi
 
   integration_test:
     name: Integration tests
