@@ -6,6 +6,13 @@
 # `secrets: inherit` is required — it's how the store-deploy jobs get
 # access to your repo/environment secrets without you re-declaring each
 # one here.
+#
+# The workflow_dispatch inputs below are optional manual overrides —
+# useful for e.g. re-running just a build without waiting on an
+# unrelated CI failure to be fixed first (`deployment_mode: deploy-only`
+# still requires the relevant secrets/stores to be configured; it does
+# not bypass credential checks, only the analyze/test gate). Leave them
+# blank to use whatever .github/cicd.yml says.
 
 name: CI/CD
 
@@ -14,8 +21,20 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      deployment_mode:
+        description: "Override deployment_mode from cicd.yml (ci-only | build-only | deploy-only | full). Leave blank to use cicd.yml."
+        required: false
+        type: string
+      enabled_stores:
+        description: "Override enabled_stores from cicd.yml (comma-separated). Leave blank to use cicd.yml."
+        required: false
+        type: string
 
 jobs:
   pipeline:
     uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/mobile-pipeline.yml@v1
+    with:
+      deployment_mode: ${{ inputs.deployment_mode }}
+      enabled_stores: ${{ inputs.enabled_stores }}
     secrets: inherit
