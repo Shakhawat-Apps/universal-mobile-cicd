@@ -4,14 +4,18 @@ Where this stands today, and the exact structure required before QuranSphere,
 NamazSphere, HadithSphere, DuaSphere, and future apps can share store
 credentials instead of each repo configuring its own copy.
 
-## Current state (verified against the live account)
+## Current state (verified against the live account, 2026-09-03)
 
-- `Shakhawat1610` is a personal GitHub account (`gh api users/Shakhawat1610` → `"type": "User"`) — **but an organization already exists**: `Shakhawat-Apps` (`gh api user/orgs` → `Shakhawat-Apps`), and `Shakhawat1610` is its admin. This is a real, separate entity from the personal account — don't conflate "does the user account have an org" with "does an org exist."
-- `Shakhawat-Apps` currently owns **0 repositories**. `universal-mobile-cicd` and `QuranSphere` are both still personal repos under `Shakhawat1610`. Org-level secrets can only be used by repos that actually belong to the org — so today, sharing isn't yet *possible*, not because the org doesn't exist, but because nothing has been moved into it.
-- The authenticated CLI session's token has scopes `gist, read:org, repo, workflow` — no `admin:org`. This is enough to *read* org membership/repo lists, not enough to manage the org's Actions permissions or create org-level secrets. Run `gh auth refresh -h github.com -s admin:org` (interactive, needs browser approval) before attempting org-secret management via `gh`.
-- Today, only QuranSphere exists as a real consumer, with only its own Android keystore secrets configured. There is nothing to share yet, so this has caused no actual duplication so far — but it will the moment a second app needs the same Google Play/Apple/Samsung/Huawei/Amazon account.
+- The organization `Shakhawat-Apps` exists and `Shakhawat1610` is its admin (`gh api user/orgs` → `Shakhawat-Apps`).
+- **`universal-mobile-cicd` has been transferred into `Shakhawat-Apps`** (`gh api repos/Shakhawat1610/universal-mobile-cicd/transfer -X POST -f new_owner=Shakhawat-Apps`, confirmed). It now lives at `https://github.com/Shakhawat-Apps/universal-mobile-cicd`; the old `Shakhawat1610/universal-mobile-cicd` URL 302-redirects there. Its `actions/permissions/access` is set to `organization`.
+- **`universal-mobile-cicd` is now public**, not private (`gh api --method PATCH repos/Shakhawat-Apps/universal-mobile-cicd -f private=false`, confirmed `"visibility": "public"`). This was required, not cosmetic — see the platform-limitation note below.
+- **`QuranSphere` was deliberately NOT transferred** and stays a personal repo under `Shakhawat1610`. This was the user's explicit choice among the transfer options presented (transfer only the platform repo, not the app repo).
+- **Real, tested platform limitation this transfer exposed**: setting a private org repo's Actions access to `organization` does **not** extend to a repo outside that org. With `universal-mobile-cicd` private and QuranSphere personal, `gh workflow run` against QuranSphere failed to resolve `mobile-pipeline.yml` at all — confirmed by testing, not assumed. GitHub's per-repo Actions-access setting (`none`/`user`/`organization`/`enterprise`) has no "grant this specific outside repo access" option; it only scopes within the owner's own account/org boundary. Making the platform repo **public** is what actually fixed cross-owner resolution — reusable workflows in a public repo are callable by any repo regardless of org membership. Re-verified via a real `gh workflow run` after going public: the full 11-job graph now resolves (run `33800057173`, 2026-09-03).
+- **Practical consequence for org-level secrets**: because QuranSphere (the only real consumer today) is NOT a member of `Shakhawat-Apps`, an org-level secret scoped to "selected repositories" in `Shakhawat-Apps` cannot be selected for QuranSphere at all — the org's secret-visibility picker only lists repos that belong to the org. So org-level secret sharing is not yet *usable*, even though the org and the platform repo are now in place. It becomes usable the moment a second consumer app repo is itself transferred into `Shakhawat-Apps` (see Exact steps, below) — `universal-mobile-cicd` moving alone doesn't unlock it, since the platform repo itself never holds or needs store credentials.
+- The authenticated CLI session's token has scopes `gist, read:org, repo, workflow` — no `admin:org`. This is enough to read org membership/repo lists and (as demonstrated) transfer a repo and flip its own Actions-access/visibility settings, but not enough to manage the org's Actions permissions for *other* member repos or create org-level secrets. Run `gh auth refresh -h github.com -s admin:org` (interactive, needs browser approval) before attempting org-secret management via `gh`.
+- Today, only QuranSphere exists as a real consumer, with only its own Android keystore secrets configured. There is nothing to share yet, so this has caused no actual duplication so far — but it will the moment a second app needs the same Google Play/Apple/Samsung/Huawei/Amazon account, and at that point transferring that second app's repo (not just the platform) is what actually enables org-secret sharing.
 
-**This platform does not require an organization to function.** `secrets: inherit` + per-repo secrets works today and will keep working. Transferring repos into `Shakhawat-Apps` is what turns "configure the same credential N times" into "configure it once." No repo has been transferred — that action needs your explicit approval (it changes ownership/URLs), and isn't something to do silently as a side effect of a CI/CD task. See `C:\Users\USER\Desktop\CI-CD-Credentials\MANUAL-CHECKLIST.md` (local, not in this repo) for the exact transfer steps.
+**This platform does not require an organization to function.** `secrets: inherit` + per-repo secrets works today and will keep working — that's exactly QuranSphere's current mode. Transferring *app* repos into `Shakhawat-Apps` is what turns "configure the same credential N times" into "configure it once." See `C:\Users\USER\Desktop\CI-CD-Credentials\MANUAL-CHECKLIST.md` (local, not in this repo) for the exact transfer steps for the next app.
 
 ## Which credentials are genuinely shareable across apps, and which aren't
 
@@ -31,12 +35,14 @@ Not everything can move to org level — it depends on what the credential is ac
 
 Per-app identifiers (`android_application_id`, `ios_bundle_id`, `samsung_app_id`, `huawei_app_id`, `amazon_app_id`, `firebase_project_id`) are **never** secrets regardless of the above — they already live in each app's own `cicd.yml`, in plain text, by design (see `schemas/app-cicd.schema.json`). Nothing in this document changes that.
 
-## The target architecture, once repos are transferred into the existing organization
+## The target architecture, once app repos are transferred into the existing organization
 
 ```
-GitHub Organization Shakhawat-Apps (exists today, owns 0 repos — transfer requires your explicit approval)
+GitHub Organization Shakhawat-Apps (exists today; owns universal-mobile-cicd, public, 1 repo)
   │
   ├─ Organization secrets (visibility: selected repositories = QuranSphere, NamazSphere, ...)
+  │    — not usable yet: the picker can only select repos that are already
+  │      members of the org, and no app repo has been transferred yet.
   │    GOOGLE_PLAY_WIF_PROVIDER / GOOGLE_PLAY_WIF_SERVICE_ACCOUNT   (or GOOGLE_PLAY_SERVICE_ACCOUNT_JSON)
   │    ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_CONTENT_BASE64
   │    IOS_DISTRIBUTION_CERTIFICATE_BASE64 / IOS_DISTRIBUTION_CERTIFICATE_PASSWORD
@@ -44,20 +50,27 @@ GitHub Organization Shakhawat-Apps (exists today, owns 0 repos — transfer requ
   │    HUAWEI_CLIENT_ID / HUAWEI_CLIENT_SECRET
   │    AMAZON_CLIENT_ID / AMAZON_CLIENT_SECRET
   │
-  ├─ universal-mobile-cicd   (moves into the org, or stays personal and is simply referenced by org repos — either works, GitHub reusable workflows don't require same-owner)
+  ├─ universal-mobile-cicd   (transferred + public — done. Public was required for
+  │                           cross-owner reusable-workflow resolution, not just
+  │                           org-secret sharing; see Current state above.)
   │
   └─ Per-repo secrets (stay exactly where they are — never move to org level)
-       QuranSphere:    ANDROID_KEYSTORE_*, IOS_PROVISIONING_PROFILE_BASE64, FIREBASE_SERVICE_ACCOUNT_JSON
+       QuranSphere (still personal, Shakhawat1610):
+                        ANDROID_KEYSTORE_*, IOS_PROVISIONING_PROFILE_BASE64, FIREBASE_SERVICE_ACCOUNT_JSON
        NamazSphere:     ANDROID_KEYSTORE_*, IOS_PROVISIONING_PROFILE_BASE64, FIREBASE_SERVICE_ACCOUNT_JSON
        (future apps):   same shape
 ```
 
-Nothing in `mobile-pipeline.yml` or any reusable workflow needs to change for this — `secrets: inherit` already pulls from whichever scope GitHub resolves the secret at (repo, environment, or org), transparently. The migration from "every app configures its own Play/Apple/Samsung/Huawei/Amazon credentials" to "configure once at org level" is a **GitHub Settings change, not a code change**.
+Nothing in `mobile-pipeline.yml` or any reusable workflow needs to change for this — `secrets: inherit` already pulls from whichever scope GitHub resolves the secret at (repo, environment, or org), transparently. The migration from "every app configures its own Play/Apple/Samsung/Huawei/Amazon credentials" to "configure once at org level" is a **GitHub Settings change, not a code change** — but it requires the *app* repo, not just the platform repo, to be an org member.
 
-## Exact steps, when you're ready (none of this has been done)
+## Exact steps, when you're ready to actually share a credential across apps
 
-1. Transfer `universal-mobile-cicd` and each app repo into `Shakhawat-Apps` — Settings → General → Danger Zone → Transfer ownership, per repo. **Requires your explicit action** — not done here; changes clone URLs (GitHub redirects the old ones, but update anything hardcoded).
-2. `gh auth refresh -h github.com -s admin:org` in an interactive terminal (browser approval) so `gh secret set --org` works — the token used by automated sessions doesn't carry this scope.
-3. Settings (org level) → Secrets and variables → Actions → Organization secrets → add each shareable credential once, with visibility scoped to "Selected repositories" (QuranSphere + future apps) rather than "All repositories" — least privilege, matching what this platform already does with `permissions: contents: read` everywhere. `C:\Users\USER\Desktop\CI-CD-Credentials\bootstrap.ps1 -Action Upload -Scope Org` does this from the CLI once steps 1–2 are done.
-4. Per-app secrets (`ANDROID_KEYSTORE_*`, `IOS_PROVISIONING_PROFILE_BASE64`, `FIREBASE_SERVICE_ACCOUNT_JSON`) stay configured per-repo exactly as QuranSphere's already are — no change.
-5. For Google Play/Apple specifically: grant the shared service account / API key access to each new app in Play Console / App Store Connect's own UI as that app onboards — a one-time, per-app, human action, not something CI can do (see `docs/onboarding.md`'s one-time-manual-tasks list).
+`universal-mobile-cicd`'s transfer + public visibility (steps below marked done) only fixed cross-owner workflow resolution. It does **not** by itself enable org-level secret sharing — that needs at least two app repos inside the org.
+
+1. ~~Transfer `universal-mobile-cicd` into `Shakhawat-Apps`.~~ **Done.**
+2. ~~Make `universal-mobile-cicd` public (required for QuranSphere, outside the org, to resolve its reusable workflows).~~ **Done.**
+3. When a second app (e.g. NamazSphere) is ready to onboard and shares a store account with QuranSphere: transfer **both** app repos into `Shakhawat-Apps` — Settings → General → Danger Zone → Transfer ownership, per repo. **Requires your explicit action**; changes clone URLs (GitHub redirects the old ones, but update anything hardcoded — e.g. any local `git remote` URLs, same as was done for `universal-mobile-cicd` this session).
+4. `gh auth refresh -h github.com -s admin:org` in an interactive terminal (browser approval) so `gh secret set --org` works — the token used by automated sessions doesn't carry this scope.
+5. Settings (org level) → Secrets and variables → Actions → Organization secrets → add each shareable credential once, with visibility scoped to "Selected repositories" (the transferred app repos) rather than "All repositories" — least privilege, matching what this platform already does with `permissions: contents: read` everywhere. `C:\Users\USER\Desktop\CI-CD-Credentials\bootstrap.ps1 -Action Upload -Scope Org` does this from the CLI once steps 3–4 are done.
+6. Per-app secrets (`ANDROID_KEYSTORE_*`, `IOS_PROVISIONING_PROFILE_BASE64`, `FIREBASE_SERVICE_ACCOUNT_JSON`) stay configured per-repo exactly as QuranSphere's already are — no change.
+7. For Google Play/Apple specifically: grant the shared service account / API key access to each new app in Play Console / App Store Connect's own UI as that app onboards — a one-time, per-app, human action, not something CI can do (see `docs/onboarding.md`'s one-time-manual-tasks list).
