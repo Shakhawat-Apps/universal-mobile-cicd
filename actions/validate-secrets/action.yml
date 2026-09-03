@@ -19,7 +19,7 @@ inputs:
     description: Comma-separated secret names, in the same order as secret_present
     required: true
   secret_present:
-    description: Comma-separated true/false flags (e.g. "${{ secrets.X != '' }},${{ secrets.Y != '' }}"), same order as secret_names
+    description: "Comma-separated true/false flags, one per name in secret_names, in the same order (each computed by the caller as a secrets.NAME non-empty check)"
     required: true
 
 runs:
