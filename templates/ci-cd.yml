@@ -55,7 +55,7 @@ on:
 
 jobs:
   pipeline:
-    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/mobile-pipeline.yml@v1
+    uses: Shakhawat-Apps/universal-mobile-cicd/.github/workflows/mobile-pipeline.yml@v1
     with:
       deployment_mode: ${{ inputs.deployment_mode || (github.ref_type == 'tag' && 'full' || '') }}
       enabled_stores: ${{ inputs.enabled_stores }}

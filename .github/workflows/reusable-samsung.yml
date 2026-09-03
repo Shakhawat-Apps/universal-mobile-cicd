@@ -34,7 +34,7 @@ jobs:
     environment: ${{ inputs.target_environment }}
     steps:
       - name: Validate secrets
-        uses: Shakhawat1610/universal-mobile-cicd/actions/validate-secrets@v1
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/validate-secrets@v1
         with:
           store_label: Samsung Galaxy Store
           mode: all
@@ -63,7 +63,7 @@ jobs:
       - name: Checkout universal-mobile-cicd scripts
         uses: actions/checkout@v4
         with:
-          repository: Shakhawat1610/universal-mobile-cicd
+          repository: Shakhawat-Apps/universal-mobile-cicd
           ref: v1
           path: .cicd-platform
 

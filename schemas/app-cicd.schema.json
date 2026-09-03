@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://github.com/Shakhawat1610/universal-mobile-cicd/schemas/app-cicd.schema.json",
+  "$id": "https://github.com/Shakhawat-Apps/universal-mobile-cicd/schemas/app-cicd.schema.json",
   "title": "Universal Mobile CI/CD app configuration",
   "description": "Schema for a consumer app's .github/cicd.yml. All fields are optional; unset fields fall back to sensible defaults documented in docs/onboarding.md.",
   "type": "object",

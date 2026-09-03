@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Local structural validator for this repo's reusable-workflow call graph.
-Cross-checks every `uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/X.yml@ref`
+Cross-checks every `uses: Shakhawat-Apps/universal-mobile-cicd/.github/workflows/X.yml@ref`
 call site in .github/workflows/*.yml against X.yml's own declared
 `on.workflow_call.inputs`/`secrets`:
 
@@ -24,7 +24,7 @@ import sys
 import yaml
 
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..")
-OWNER_REPO = "Shakhawat1610/universal-mobile-cicd"
+OWNER_REPO = "Shakhawat-Apps/universal-mobile-cicd"
 
 
 def load_yaml(path: str) -> dict:

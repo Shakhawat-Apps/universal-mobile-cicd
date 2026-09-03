@@ -3,7 +3,7 @@
 Consumer apps pin to a tag, e.g.:
 
 ```yaml
-uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/mobile-pipeline.yml@v1
+uses: Shakhawat-Apps/universal-mobile-cicd/.github/workflows/mobile-pipeline.yml@v1
 ```
 
 - `v1`, `v2`, ... — moving major tags. Point at the latest release within that major version. **This is what onboarding docs and templates recommend pinning to.**

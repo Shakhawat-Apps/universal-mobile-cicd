@@ -107,7 +107,7 @@ jobs:
       - name: Checkout universal-mobile-cicd scripts
         uses: actions/checkout@v4
         with:
-          repository: Shakhawat1610/universal-mobile-cicd
+          repository: Shakhawat-Apps/universal-mobile-cicd
           ref: v1
           path: .cicd-platform
 
