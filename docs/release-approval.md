@@ -36,6 +36,10 @@ A deploy job targets the `production` GitHub Environment (configurable via `prod
 1. **Secret scoping** — you can put credentials only production deploys should see under that Environment's own secrets instead of the repo's general secrets.
 2. **Required reviewers**, if your plan supports them — Settings → Environments → `production` → Deployment protection rules → Required reviewers. On GitHub Free, this is available for public repos but not private ones (Pro/Team/Enterprise required for private-repo environment protection). If you're on Free with a private repo, the practical substitute is: don't put `main`-push-triggered production deploys in your caller workflow — use `workflow_dispatch` for anything targeting `production`/`app-store` release tracks, so a human explicitly starts the run.
 
+## Idempotency (reruns after a partial/prior success)
+
+`store_google_play_deploy.py` specifically detects Google's "versionCode already published" response and reports it as a likely rerun-after-success, not a raw API error — see the script for the exact check. The other store scripts (Amazon, Samsung, Huawei) call real, edit/commit-based APIs that themselves reject a duplicate version (typically a 409/conflict-shaped response); they don't yet have the same bespoke friendly-message handling Google Play does, so a rerun there surfaces the store's own error rather than a platform-crafted one — still an accurate signal (nothing gets silently duplicated or corrupted), just less polished. In every case: a rerun re-uploads the *same build* (same versionCode/build number for that run) — it never mutates or re-publishes a *different* version under the old one's identity.
+
 ## Failure handling
 
 No job in this platform uses `continue-on-error: true`. A failed analyze/test/build/deploy step fails the job and the run, full stop — there's no diagnostic-only step configured to swallow a real failure silently. If you ever see a job pass despite an underlying command failing, that's a bug in this platform, not intended behavior; open an issue against `universal-mobile-cicd`.
