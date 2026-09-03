@@ -220,11 +220,24 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.artifact_retention_days }}
 
+      - name: Resolve unsigned Runner.app artifact name
+        if: inputs.codesign == false
+        id: unsigned_name
+        uses: Shakhawat1610/universal-mobile-cicd/actions/artifact-naming@v1
+        with:
+          app_name: ${{ inputs.app_name }}
+          platform: ios
+          extension: unsigned-app
+          flavor: ${{ inputs.flavor }}
+          build_name: ${{ steps.version.outputs.resolved_name }}
+          build_number: ${{ steps.version.outputs.resolved_number }}
+          working_directory: ${{ inputs.working_directory }}
+
       - name: Upload unsigned Runner.app (no-codesign path)
         if: inputs.codesign == false
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.app_name }}-ios-unsigned-run${{ github.run_number }}
+          name: ${{ steps.unsigned_name.outputs.artifact_name }}
           path: ${{ inputs.working_directory }}/build/ios/iphoneos/Runner.app
           if-no-files-found: error
           retention-days: ${{ inputs.artifact_retention_days }}
