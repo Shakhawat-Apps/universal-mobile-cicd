@@ -26,8 +26,9 @@ Non-sensitive values (a Workload Identity Federation provider name, a service ac
 | `SAMSUNG_SERVICE_ACCOUNT_ID` / `SAMSUNG_SERVICE_ACCOUNT_PRIVATE_KEY` / `SAMSUNG_SELLER_ID` | Samsung deploy | `samsung` enabled |
 | `HUAWEI_CLIENT_ID` / `HUAWEI_CLIENT_SECRET` | Huawei deploy | `huawei` enabled |
 | `AMAZON_CLIENT_ID` / `AMAZON_CLIENT_SECRET` | Amazon deploy | `amazon` enabled |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Firebase deploy | `firebase_enabled: true` |
 
-Every deploy job validates its required secrets as its first step and fails with the exact missing names if anything's absent — see each store's own doc for the one-time setup that produces these values.
+Every deploy job validates its required secrets as its first step and fails with the exact missing names if anything's absent — see each store's own doc for the one-time setup that produces these values. **Disabled features never require their secrets** — leaving `firebase_enabled: false` or a store out of `enabled_stores` means that job never even runs, let alone checks for credentials it doesn't need.
 
 ## Environments and production protection
 

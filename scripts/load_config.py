@@ -41,6 +41,10 @@ DEFAULTS = {
     "huawei_app_id": "",
     "amazon_app_id": "",
     "run_integration_tests": False,
+    "testing_enabled": True,
+    "firebase_enabled": False,
+    "firebase_project_id": "",
+    "firebase_deploy_targets": "firestore:rules,firestore:indexes,storage",
 }
 
 VALID_PLATFORMS = {"android", "ios"}
@@ -52,6 +56,16 @@ VALID_STORES = {
     "amazon",
 }
 VALID_DEPLOYMENT_MODES = {"ci-only", "build-only", "deploy-only", "full"}
+# Accepted spellings mapped onto the canonical values above. Both spellings
+# are equally supported — this exists so a config file/override can use
+# whichever reads clearer, not because one is more "correct" than the other.
+DEPLOYMENT_MODE_ALIASES = {
+    "ci_only": "ci-only",
+    "build_only": "build-only",
+    "build_and_artifact": "build-only",
+    "deploy_only": "deploy-only",
+    "build_and_deploy": "full",
+}
 PRODUCTION_TRACK_NAMES = {"production", "app-store", "appstore"}
 
 
@@ -115,6 +129,16 @@ def main() -> int:
     override(merged, "build_apk", os.environ.get("IN_BUILD_APK", ""), is_bool=True)
     override(merged, "deployment_mode", os.environ.get("IN_DEPLOYMENT_MODE", ""))
     override(merged, "artifact_retention_days", os.environ.get("IN_ARTIFACT_RETENTION_DAYS", ""))
+    override(merged, "testing_enabled", os.environ.get("IN_TESTING_ENABLED", ""), is_bool=True)
+    override(merged, "firebase_enabled", os.environ.get("IN_FIREBASE_ENABLED", ""), is_bool=True)
+    override(merged, "firebase_project_id", os.environ.get("IN_FIREBASE_PROJECT_ID", ""))
+    override(merged, "firebase_deploy_targets", os.environ.get("IN_FIREBASE_DEPLOY_TARGETS", ""))
+
+    # deployment_mode accepts either hyphen or underscore/upper-case
+    # spelling (BUILD_ONLY, build_only, build-only, ...) — normalize once,
+    # here, so every check below only has to know about the canonical form.
+    dm_key = str(merged["deployment_mode"]).strip().lower().replace("-", "_")
+    merged["deployment_mode"] = DEPLOYMENT_MODE_ALIASES.get(dm_key, merged["deployment_mode"].strip().lower())
 
     if not merged["app_name"]:
         # Fall back to the repository name rather than failing — this is
@@ -157,6 +181,8 @@ def main() -> int:
     for store, id_field in (("samsung", "samsung_app_id"), ("huawei", "huawei_app_id"), ("amazon", "amazon_app_id")):
         if store in merged["enabled_stores"] and not str(merged.get(id_field, "")).strip():
             errors.append(f"enabled_stores includes {store} but {id_field} is not set in cicd.yml")
+    if merged["firebase_enabled"] and not str(merged["firebase_project_id"]).strip():
+        errors.append("firebase_enabled is true but firebase_project_id is not set in cicd.yml")
 
     if errors:
         for e in errors:
@@ -205,6 +231,10 @@ def main() -> int:
         "huawei_app_id": merged["huawei_app_id"],
         "amazon_app_id": merged["amazon_app_id"],
         "run_integration_tests": "true" if merged["run_integration_tests"] else "false",
+        "testing_enabled": "true" if merged["testing_enabled"] else "false",
+        "firebase_enabled": "true" if merged["firebase_enabled"] else "false",
+        "firebase_project_id": merged["firebase_project_id"],
+        "firebase_deploy_targets": merged["firebase_deploy_targets"],
         "resolved_config_json": json.dumps(merged),
     }
 

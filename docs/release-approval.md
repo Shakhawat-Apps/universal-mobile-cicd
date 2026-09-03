@@ -9,6 +9,12 @@
 | `deploy-only` | no | yes | yes (if allowed — see below) |
 | `full` | yes | yes | yes (if allowed — see below) |
 
+Aliases accepted (case/separator-insensitive): `CI_ONLY`→`ci-only`, `BUILD_ONLY`/`BUILD_AND_ARTIFACT`→`build-only`, `DEPLOY_ONLY`→`deploy-only`, `BUILD_AND_DEPLOY`→`full`. Use whichever spelling reads clearer in your config — they're fully equivalent, not different behaviors.
+
+**`testing_enabled` is independent of `deployment_mode`.** Set `testing_enabled: false` to skip the analyze/format/test job in `build-only` or `full` without switching to `deploy-only` — useful when you want a build+deploy pipeline that simply doesn't run quality gates (e.g. they run elsewhere, or the app has none yet). `deploy-only` always skips testing regardless of this flag, by definition. Default is `true`.
+
+A version tag push (`v*`) forces `deployment_mode: full` via the caller template, regardless of `cicd.yml`'s configured default — this is the "push a release tag → production release" trigger from the target release flow. An ordinary branch push never does this implicitly.
+
 `deploy-only` still builds — there is intentionally no "redeploy a previously built artifact without rebuilding" path in this platform yet; every deploy uploads a binary this same run just produced. Use `deploy-only` to skip the analyze/test gate on a run you've already validated elsewhere, not to reuse an old build.
 
 **Maintainer note**: `android_build`/`ios_build` depend on `ci` and check `needs.ci.result == 'success' || needs.ci.result == 'skipped'`. GitHub Actions auto-skips a job when *any* of its `needs` was itself skipped, before your `if:` is even evaluated — so without `always()` in front of that expression, `deploy-only` mode (which deliberately skips `ci`) would silently skip the build jobs too, never producing an artifact to deploy. This was a real bug found via real-run testing, now fixed with `if: always() && ...` on both build jobs. Don't remove the `always()`.

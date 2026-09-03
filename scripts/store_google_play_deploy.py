@@ -98,11 +98,23 @@ def main() -> int:
         print(f"Committing edit {edit_id}...")
         edits.commit(packageName=package_name, editId=edit_id).execute()
     except HttpError as e:
-        print(f"::error::Google Play API error, deleting the failed edit to avoid leaving it dangling: {e}")
+        body = (e.content or b"").decode(errors="replace").lower()
         try:
             edits.delete(packageName=package_name, editId=edit_id).execute()
         except HttpError:
             pass
+        if "already been used" in body or ("version code" in body and "already" in body):
+            # Idempotency: this is what a rerun after a prior successful
+            # upload (or a duplicate trigger) looks like from Google's
+            # side — the versionCode baked into this AAB was already
+            # published. Report it as what it is, not a generic HttpError.
+            fail(
+                "Google Play rejected this upload because its versionCode has already been "
+                "published for this app — this looks like a rerun after a prior successful "
+                "upload, not a new failure. If you intended to publish a NEW build, bump the "
+                "build number (pubspec.yaml, or version_strategy: run_number) and re-run."
+            )
+        print(f"::error::Google Play API error (edit deleted to avoid leaving it dangling): {e}")
         sys.exit(1)
 
     print(f"Google Play deployment complete — versionCode {version_code} is live on track '{track}'.")

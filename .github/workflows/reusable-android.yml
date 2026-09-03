@@ -6,6 +6,10 @@ on:
       app_name:
         type: string
         required: true
+      android_application_id:
+        description: Expected applicationId — if non-empty, validated against android/app/build.gradle(.kts) before building (catches config/app drift early)
+        type: string
+        default: ""
       working_directory:
         type: string
         default: "."
@@ -121,6 +125,31 @@ jobs:
           working_directory: ${{ inputs.working_directory }}
           version_strategy: ${{ inputs.version_strategy }}
 
+      - name: Validate Android application id matches cicd.yml
+        if: inputs.android_application_id != ''
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          EXPECTED_ID: ${{ inputs.android_application_id }}
+        run: |
+          set -euo pipefail
+          gradle_file="android/app/build.gradle.kts"
+          [ -f "$gradle_file" ] || gradle_file="android/app/build.gradle"
+          if [ ! -f "$gradle_file" ]; then
+            echo "::warning::No android/app/build.gradle(.kts) found — skipping applicationId consistency check."
+            exit 0
+          fi
+          actual_id=$(grep -oE 'applicationId\s*=?\s*"[^"]+"' "$gradle_file" | head -1 | grep -oE '"[^"]+"' | tr -d '"')
+          if [ -z "$actual_id" ]; then
+            echo "::warning::Could not find applicationId in $gradle_file — skipping consistency check."
+            exit 0
+          fi
+          if [ "$actual_id" != "$EXPECTED_ID" ]; then
+            echo "::error title=Version/ID consistency::android_application_id in cicd.yml ('$EXPECTED_ID') does not match applicationId in $gradle_file ('$actual_id'). Google Play deploys use the id from cicd.yml — a mismatch here means you would be managing the wrong Play Console listing. Fix whichever one is stale."
+            exit 1
+          fi
+          echo "applicationId consistent: $actual_id"
+
       - name: flutter clean
         run: flutter clean
 
@@ -178,9 +207,11 @@ jobs:
         uses: Shakhawat1610/universal-mobile-cicd/actions/artifact-naming@v1
         with:
           app_name: ${{ inputs.app_name }}
-          platform: android-aab
+          platform: android
+          extension: aab
           flavor: ${{ inputs.flavor }}
-          build_name: ${{ steps.version.outputs.build_name }}
+          build_name: ${{ steps.version.outputs.resolved_name }}
+          build_number: ${{ steps.version.outputs.resolved_number }}
           working_directory: ${{ inputs.working_directory }}
 
       - name: Resolve APK artifact name
@@ -189,9 +220,11 @@ jobs:
         uses: Shakhawat1610/universal-mobile-cicd/actions/artifact-naming@v1
         with:
           app_name: ${{ inputs.app_name }}
-          platform: android-apk
+          platform: android
+          extension: apk
           flavor: ${{ inputs.flavor }}
-          build_name: ${{ steps.version.outputs.build_name }}
+          build_name: ${{ steps.version.outputs.resolved_name }}
+          build_number: ${{ steps.version.outputs.resolved_number }}
           working_directory: ${{ inputs.working_directory }}
 
       - name: Upload AAB

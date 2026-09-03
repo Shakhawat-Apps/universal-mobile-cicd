@@ -1,19 +1,27 @@
 name: Resolve Artifact Name
 description: >
-  Produces a consistent {app}-{platform}-{flavor}-{version}-{run} artifact
-  name so every app in the portfolio uploads build artifacts the same way.
+  Produces a consistent <App>-<version>-<build>-<platform>.<extension>
+  artifact name so every app in the portfolio uploads build artifacts the
+  same way, e.g. QuranSphere-1.1.1-36-android.aab.
 
 inputs:
   app_name:
     required: true
   platform:
-    description: android-apk | android-aab | ios
+    description: android | ios
+    required: true
+  extension:
+    description: aab | apk | ipa
     required: true
   flavor:
     required: false
     default: ""
   build_name:
-    description: Optional explicit version name (falls back to pubspec version if empty)
+    description: Resolved version name (e.g. resolve-version's resolved_name output). Falls back to reading pubspec.yaml if empty.
+    required: false
+    default: ""
+  build_number:
+    description: Resolved build number (e.g. resolve-version's resolved_number output). Falls back to reading pubspec.yaml if empty.
     required: false
     default: ""
   working_directory:
@@ -22,7 +30,7 @@ inputs:
 
 outputs:
   artifact_name:
-    description: Resolved {app}-{platform}-{flavor}-{version}-{run} artifact name
+    description: Resolved <App>-<version>-<build>-<platform>.<extension> artifact name
     value: ${{ steps.name.outputs.artifact_name }}
 
 runs:
@@ -35,20 +43,24 @@ runs:
       env:
         APP_NAME: ${{ inputs.app_name }}
         PLATFORM: ${{ inputs.platform }}
+        EXTENSION: ${{ inputs.extension }}
         FLAVOR: ${{ inputs.flavor }}
         BUILD_NAME: ${{ inputs.build_name }}
-        RUN_NUMBER: ${{ github.run_number }}
+        BUILD_NUMBER: ${{ inputs.build_number }}
       run: |
         set -euo pipefail
         version="$BUILD_NAME"
-        if [ -z "$version" ]; then
-          version=$(grep -E '^version:' pubspec.yaml | head -1 | sed 's/version:[[:space:]]*//' | cut -d'+' -f1)
+        number="$BUILD_NUMBER"
+        if [ -z "$version" ] || [ -z "$number" ]; then
+          pubspec_version=$(grep -E '^version:' pubspec.yaml | head -1 | sed 's/version:[[:space:]]*//')
+          [ -z "$version" ] && version="${pubspec_version%%+*}"
+          [ -z "$number" ] && number="${pubspec_version##*+}"
         fi
-        parts=("$APP_NAME" "$PLATFORM")
+        parts=("$APP_NAME" "$version" "$number")
         if [ -n "$FLAVOR" ]; then
           parts+=("$FLAVOR")
         fi
-        parts+=("$version" "run${RUN_NUMBER}")
-        name=$(IFS=-; echo "${parts[*]}")
+        base=$(IFS=-; echo "${parts[*]}")
+        name="${base}-${PLATFORM}.${EXTENSION}"
         echo "artifact_name=$name" >> "$GITHUB_OUTPUT"
         echo "Artifact name: $name"

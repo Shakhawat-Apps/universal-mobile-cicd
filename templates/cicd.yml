@@ -31,6 +31,19 @@ release_track: internal   # Google Play track, or app-store/production for a ful
 version_strategy: pubspec # pubspec | run_number | manual
 build_apk: false          # set true for Amazon Appstore, or if you want a sideload-able APK artifact
 
-deployment_mode: build-only # ci-only | build-only | deploy-only | full
+deployment_mode: build-only # ci-only | build-only | deploy-only | full (aliases: CI_ONLY | BUILD_ONLY/BUILD_AND_ARTIFACT | DEPLOY_ONLY | BUILD_AND_DEPLOY)
 artifact_retention_days: 14
 production_environment: production
+
+# Independent of deployment_mode: skip analyze/format/unit-test even in
+# build-only/full without switching to deploy-only. deploy-only always
+# skips testing regardless of this flag.
+testing_enabled: true
+
+# Optional backend deploy (Firestore rules/indexes, Storage rules,
+# Functions, Hosting — whatever `firebase deploy --only` targets you
+# list). Leave firebase_enabled false if this app has no Firebase
+# backend, or you deploy it separately.
+firebase_enabled: false
+# firebase_project_id: my-firebase-project    # from .firebaserc
+# firebase_deploy_targets: "firestore:rules,firestore:indexes,storage"

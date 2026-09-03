@@ -15,9 +15,11 @@ app repo
       universal-mobile-cicd/.github/workflows/mobile-pipeline.yml
                 ↓
       reusable-flutter-ci.yml, reusable-android.yml, reusable-ios.yml,
-      reusable-google-play.yml, reusable-appstore.yml, reusable-samsung.yml,
-      reusable-huawei.yml, reusable-amazon.yml
+      reusable-firebase.yml, reusable-google-play.yml, reusable-appstore.yml,
+      reusable-samsung.yml, reusable-huawei.yml, reusable-amazon.yml
 ```
+
+Every stage above is independently optional and config-driven: `testing_enabled`, `enabled_platforms`, `firebase_enabled`, and `enabled_stores` each gate one job, and a disabled job never even checks for its credentials — it just doesn't run.
 
 ## Quick start
 
@@ -36,6 +38,7 @@ See [docs/onboarding.md](docs/onboarding.md). In short:
 | `.github/workflows/reusable-flutter-ci.yml` | Analyze, format, unit/widget/integration tests. |
 | `.github/workflows/reusable-android.yml` | APK/AAB build + signing. |
 | `.github/workflows/reusable-ios.yml` | iOS build, archive/IPA + signing. |
+| `.github/workflows/reusable-firebase.yml` | Optional Firestore/Storage rules, Functions, Hosting deploy. |
 | `.github/workflows/reusable-{google-play,appstore,samsung,huawei,amazon}.yml` | One deploy adapter per store. |
 | `actions/` | Composite actions shared across the workflows above (setup, config loading, signing, versioning, secret validation, artifact naming). |
 | `scripts/` | The actual logic behind config loading, secret validation, and each store's API calls. |
@@ -49,6 +52,7 @@ See [docs/onboarding.md](docs/onboarding.md). In short:
 - [secrets-and-environments.md](docs/secrets-and-environments.md) — full secrets/variables/environments reference
 - [android-signing.md](docs/android-signing.md)
 - [ios-signing.md](docs/ios-signing.md)
+- [firebase.md](docs/firebase.md) — optional backend deploy
 - [google-play.md](docs/google-play.md)
 - [appstore.md](docs/appstore.md)
 - [samsung.md](docs/samsung.md)

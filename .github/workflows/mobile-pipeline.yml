@@ -33,6 +33,10 @@ on:
       build_apk: { type: string, default: "" }
       deployment_mode: { type: string, default: "" }
       artifact_retention_days: { type: string, default: "" }
+      testing_enabled: { type: string, default: "" }
+      firebase_enabled: { type: string, default: "" }
+      firebase_project_id: { type: string, default: "" }
+      firebase_deploy_targets: { type: string, default: "" }
 
 jobs:
   config:
@@ -64,6 +68,10 @@ jobs:
       huawei_app_id: ${{ steps.cfg.outputs.huawei_app_id }}
       amazon_app_id: ${{ steps.cfg.outputs.amazon_app_id }}
       run_integration_tests: ${{ steps.cfg.outputs.run_integration_tests }}
+      testing_enabled: ${{ steps.cfg.outputs.testing_enabled }}
+      firebase_enabled: ${{ steps.cfg.outputs.firebase_enabled }}
+      firebase_project_id: ${{ steps.cfg.outputs.firebase_project_id }}
+      firebase_deploy_targets: ${{ steps.cfg.outputs.firebase_deploy_targets }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -87,11 +95,23 @@ jobs:
           build_apk: ${{ inputs.build_apk }}
           deployment_mode: ${{ inputs.deployment_mode }}
           artifact_retention_days: ${{ inputs.artifact_retention_days }}
+          testing_enabled: ${{ inputs.testing_enabled }}
+          firebase_enabled: ${{ inputs.firebase_enabled }}
+          firebase_project_id: ${{ inputs.firebase_project_id }}
+          firebase_deploy_targets: ${{ inputs.firebase_deploy_targets }}
 
   ci:
     name: CI
     needs: config
-    if: needs.config.result == 'success' && needs.config.outputs.deployment_mode != 'deploy-only'
+    # testing_enabled is independent of deployment_mode: a user can build
+    # (even build-and-deploy) without quality gates by setting
+    # testing_enabled: false, without switching to deploy-only. deploy-only
+    # always skips testing (that's its defining behavior) regardless of
+    # this flag.
+    if: |
+      needs.config.result == 'success' &&
+      needs.config.outputs.testing_enabled == 'true' &&
+      needs.config.outputs.deployment_mode != 'deploy-only'
     uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-flutter-ci.yml@v1
     with:
       working_directory: ${{ needs.config.outputs.working_directory }}
@@ -119,6 +139,7 @@ jobs:
     uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-android.yml@v1
     with:
       app_name: ${{ needs.config.outputs.app_name }}
+      android_application_id: ${{ needs.config.outputs.android_application_id }}
       working_directory: ${{ needs.config.outputs.working_directory }}
       flutter_version: ${{ needs.config.outputs.flutter_version }}
       flavor: ${{ needs.config.outputs.flavor }}
@@ -144,6 +165,7 @@ jobs:
     uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-ios.yml@v1
     with:
       app_name: ${{ needs.config.outputs.app_name }}
+      ios_bundle_id: ${{ needs.config.outputs.ios_bundle_id }}
       working_directory: ${{ needs.config.outputs.working_directory }}
       flutter_version: ${{ needs.config.outputs.flutter_version }}
       flavor: ${{ needs.config.outputs.flavor }}
@@ -224,5 +246,26 @@ jobs:
     with:
       apk_artifact_name: ${{ needs.android_build.outputs.apk_artifact_name }}
       amazon_app_id: ${{ needs.config.outputs.amazon_app_id }}
+      target_environment: ${{ needs.config.outputs.target_environment }}
+    secrets: inherit
+
+  firebase_deploy:
+    name: Deploy — Firebase
+    needs: [config, ci]
+    # Backend deploy doesn't depend on an app build (android_build/
+    # ios_build) — it runs directly once config+ci are settled. Same
+    # always()-for-skip-cascade reasoning as android_build/ios_build:
+    # `ci` is deliberately skipped in deploy-only mode.
+    if: |
+      always() &&
+      needs.config.result == 'success' &&
+      (needs.ci.result == 'success' || needs.ci.result == 'skipped') &&
+      needs.config.outputs.deploy_allowed == 'true' &&
+      needs.config.outputs.firebase_enabled == 'true'
+    uses: Shakhawat1610/universal-mobile-cicd/.github/workflows/reusable-firebase.yml@v1
+    with:
+      working_directory: ${{ needs.config.outputs.working_directory }}
+      firebase_project_id: ${{ needs.config.outputs.firebase_project_id }}
+      deploy_targets: ${{ needs.config.outputs.firebase_deploy_targets }}
       target_environment: ${{ needs.config.outputs.target_environment }}
     secrets: inherit

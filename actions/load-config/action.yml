@@ -23,6 +23,10 @@ inputs:
   build_apk: { description: "Override: whether to also build an APK", required: false, default: "" }
   deployment_mode: { description: "Override: deployment mode", required: false, default: "" }
   artifact_retention_days: { description: "Override: artifact retention days", required: false, default: "" }
+  testing_enabled: { description: "Override: whether to run analyze/format/test before build/deploy", required: false, default: "" }
+  firebase_enabled: { description: "Override: whether to deploy Firebase resources", required: false, default: "" }
+  firebase_project_id: { description: "Override: Firebase project id", required: false, default: "" }
+  firebase_deploy_targets: { description: "Override: comma-separated firebase deploy --only targets", required: false, default: "" }
 
 outputs:
   app_name:
@@ -100,6 +104,18 @@ outputs:
   run_integration_tests:
     description: "'true' if the integration test job should run"
     value: ${{ steps.load.outputs.run_integration_tests }}
+  testing_enabled:
+    description: "'true' if the analyze/format/test job should run at all"
+    value: ${{ steps.load.outputs.testing_enabled }}
+  firebase_enabled:
+    description: "'true' if Firebase resources should be deployed"
+    value: ${{ steps.load.outputs.firebase_enabled }}
+  firebase_project_id:
+    description: Firebase project id
+    value: ${{ steps.load.outputs.firebase_project_id }}
+  firebase_deploy_targets:
+    description: Comma-separated firebase deploy --only targets
+    value: ${{ steps.load.outputs.firebase_deploy_targets }}
 
 runs:
   using: composite
@@ -127,6 +143,10 @@ runs:
         IN_BUILD_APK: ${{ inputs.build_apk }}
         IN_DEPLOYMENT_MODE: ${{ inputs.deployment_mode }}
         IN_ARTIFACT_RETENTION_DAYS: ${{ inputs.artifact_retention_days }}
+        IN_TESTING_ENABLED: ${{ inputs.testing_enabled }}
+        IN_FIREBASE_ENABLED: ${{ inputs.firebase_enabled }}
+        IN_FIREBASE_PROJECT_ID: ${{ inputs.firebase_project_id }}
+        IN_FIREBASE_DEPLOY_TARGETS: ${{ inputs.firebase_deploy_targets }}
       # GITHUB_EVENT_NAME is already provided ambiently by the runner for
       # every step — GITHUB_*-prefixed env var names are reserved and
       # cannot be set/overridden here (doing so is a hard validation
@@ -146,6 +166,8 @@ runs:
           echo "| platforms | ${{ steps.load.outputs.platforms_padded }} |"
           echo "| stores | ${{ steps.load.outputs.stores_padded }} |"
           echo "| deployment_mode | ${{ steps.load.outputs.deployment_mode }} |"
+          echo "| testing_enabled | ${{ steps.load.outputs.testing_enabled }} |"
+          echo "| firebase_enabled | ${{ steps.load.outputs.firebase_enabled }} |"
           echo "| deploy_allowed | ${{ steps.load.outputs.deploy_allowed }} |"
           echo "| release_track | ${{ steps.load.outputs.release_track }} |"
           echo "| target_environment | ${{ steps.load.outputs.target_environment }} |"

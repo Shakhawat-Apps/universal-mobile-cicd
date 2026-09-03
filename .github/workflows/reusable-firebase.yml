@@ -1,0 +1,70 @@
+name: Reusable / Firebase Deploy
+
+# Deploys Firestore rules/indexes, Storage rules, Functions, Hosting — or
+# whatever combination of `firebase deploy --only` targets the app
+# configures — using a service-account key (never the deprecated
+# `firebase login:ci` token flow). Optional: an app with no backend, or
+# one that manages Firebase deploys separately, simply never enables
+# this.
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        type: string
+        default: "."
+      firebase_project_id:
+        type: string
+        required: true
+      deploy_targets:
+        description: Comma-separated `firebase deploy --only` targets, e.g. "firestore:rules,firestore:indexes,storage"
+        type: string
+        default: "firestore:rules,firestore:indexes,storage"
+      target_environment:
+        type: string
+        default: "non-production"
+    secrets:
+      FIREBASE_SERVICE_ACCOUNT_JSON:
+        description: Full JSON content of a Firebase/GCP service-account key with Firebase deploy permissions
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy Firebase (${{ inputs.deploy_targets }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target_environment }}
+    steps:
+      - name: Validate secrets
+        uses: Shakhawat1610/universal-mobile-cicd/actions/validate-secrets@v1
+        with:
+          store_label: Firebase
+          mode: all
+          secret_names: FIREBASE_SERVICE_ACCOUNT_JSON
+          secret_present: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout universal-mobile-cicd scripts
+        uses: actions/checkout@v4
+        with:
+          repository: Shakhawat1610/universal-mobile-cicd
+          ref: v1
+          path: .cicd-platform
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Deploy Firebase
+        shell: bash
+        env:
+          FIREBASE_PROJECT_ID: ${{ inputs.firebase_project_id }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          DEPLOY_TARGETS: ${{ inputs.deploy_targets }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        run: bash .cicd-platform/scripts/firebase_deploy.sh

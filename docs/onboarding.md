@@ -38,12 +38,23 @@ If the app repo already has hand-rolled workflow files, retire them rather than 
 
 ## 5. When you're ready to deploy
 
-1. Add the store(s) to `enabled_stores` in `cicd.yml`.
+1. Add the store(s) to `enabled_stores` in `cicd.yml` (and/or `firebase_enabled: true` for backend deploys — see [firebase.md](firebase.md)).
 2. Configure that store's secrets (see [secrets-and-environments.md](secrets-and-environments.md) and the per-store doc).
-3. Set `deployment_mode: full` (or `deploy-only` if you want to skip CI on the deploying run).
-4. Push to `main` (or run the workflow manually via `workflow_dispatch`).
+3. Either push a version tag (`git tag v1.0.0 && git push --tags`) — the caller template forces `deployment_mode: full` on any tag push, regardless of `cicd.yml`'s default — or set `deployment_mode: full`/`deploy-only` in `cicd.yml` directly, or override via manual `workflow_dispatch`.
 
-A store you haven't listed in `enabled_stores` never gets a job at all. A store you've listed but haven't configured secrets for fails loudly with the exact missing secret names — it never deploys "empty" and never silently no-ops.
+A store you haven't listed in `enabled_stores` never gets a job at all. A store you've listed but haven't configured secrets for fails loudly with the exact missing secret names — it never deploys "empty" and never silently no-ops. The same is true for `firebase_enabled`.
+
+## One-time manual tasks vs. what's automated after
+
+**One-time, human-only, cannot be automated** (do these once per app, outside this platform):
+- Create the Google Play / Apple Developer / Samsung / Huawei / Amazon developer accounts and agree to their terms.
+- Register the app in each store's console for the first time (package/bundle id, initial listing).
+- Apple: certificate + provisioning profile issuance, App Store Connect API key creation.
+- Google Play: link a GCP project, create the deploy service account.
+- Firebase: `firebase init` once to create `firebase.json`, create the deploy service account.
+- Store listing metadata — screenshots, descriptions, content ratings, privacy policy links, anything a store's own review process requires a human to fill in or attest to.
+
+**Automated by this platform once the above is done**: builds, Android upload-key signing, iOS codesigning/archive/export, Firebase resource deploys, store uploads (Google Play/App Store/Samsung/Huawei/Amazon), artifact generation and naming, version/ID consistency checks, and release orchestration end to end from a single tag push.
 
 ## Field reference
 

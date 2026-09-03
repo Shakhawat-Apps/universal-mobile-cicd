@@ -68,9 +68,14 @@
     },
     "deployment_mode": {
       "type": "string",
-      "enum": ["ci-only", "build-only", "deploy-only", "full"],
+      "enum": ["ci-only", "build-only", "deploy-only", "full", "CI_ONLY", "BUILD_ONLY", "BUILD_AND_ARTIFACT", "DEPLOY_ONLY", "BUILD_AND_DEPLOY"],
       "default": "ci-only",
-      "description": "ci-only = analyze/test only. build-only = also build artifacts. deploy-only = skip CI, build, then deploy. full = CI + build + deploy. Deploy jobs never run on pull_request regardless of this setting."
+      "description": "ci-only (alias CI_ONLY) = analyze/test only, no build. build-only (aliases BUILD_ONLY, BUILD_AND_ARTIFACT) = build+upload artifacts, no deploy. deploy-only (alias DEPLOY_ONLY) = skip testing, build, then deploy. full (alias BUILD_AND_DEPLOY) = everything. Independent of testing_enabled — see that field. Deploy jobs never run on pull_request regardless of this setting."
+    },
+    "testing_enabled": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether to run analyze/format/unit-test before build/deploy. Independent of deployment_mode: set false to skip quality gates even in build-only/full, without switching to deploy-only. deploy-only always skips testing regardless of this flag."
     },
     "artifact_retention_days": {
       "type": "integer",
@@ -102,6 +107,20 @@
     },
     "samsung_app_id": { "type": "string" },
     "huawei_app_id": { "type": "string" },
-    "amazon_app_id": { "type": "string" }
+    "amazon_app_id": { "type": "string" },
+    "firebase_enabled": {
+      "type": "boolean",
+      "default": false,
+      "description": "Deploy Firebase resources (Firestore rules/indexes, Storage rules, Functions, Hosting) as part of the release. Optional — apps with no Firebase backend, or that deploy it separately, leave this false."
+    },
+    "firebase_project_id": {
+      "type": "string",
+      "description": "Firebase project id (from .firebaserc / the Firebase console). Required when firebase_enabled is true."
+    },
+    "firebase_deploy_targets": {
+      "type": "string",
+      "default": "firestore:rules,firestore:indexes,storage",
+      "description": "Comma-separated `firebase deploy --only` targets, e.g. 'firestore:rules,functions,hosting'."
+    }
   }
 }

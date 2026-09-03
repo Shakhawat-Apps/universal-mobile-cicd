@@ -36,6 +36,12 @@ outputs:
   build_args:
     description: Ready-to-use "--build-name=X --build-number=Y" string (empty means "let flutter build read pubspec.yaml unmodified")
     value: ${{ steps.resolve.outputs.build_args }}
+  resolved_name:
+    description: The effective version name for this build, always populated regardless of strategy (for artifact naming/validation)
+    value: ${{ steps.resolve.outputs.resolved_name }}
+  resolved_number:
+    description: The effective build number for this build, always populated regardless of strategy (for artifact naming/validation)
+    value: ${{ steps.resolve.outputs.resolved_number }}
 
 runs:
   using: composite
@@ -60,12 +66,16 @@ runs:
             echo "build_name=" >> "$GITHUB_OUTPUT"
             echo "build_number=" >> "$GITHUB_OUTPUT"
             echo "build_args=" >> "$GITHUB_OUTPUT"
+            echo "resolved_name=$pubspec_name" >> "$GITHUB_OUTPUT"
+            echo "resolved_number=$pubspec_number" >> "$GITHUB_OUTPUT"
             echo "Using pubspec.yaml version as-is: $pubspec_version"
             ;;
           run_number)
             echo "build_name=$pubspec_name" >> "$GITHUB_OUTPUT"
             echo "build_number=$RUN_NUMBER" >> "$GITHUB_OUTPUT"
             echo "build_args=--build-name=$pubspec_name --build-number=$RUN_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "resolved_name=$pubspec_name" >> "$GITHUB_OUTPUT"
+            echo "resolved_number=$RUN_NUMBER" >> "$GITHUB_OUTPUT"
             echo "Using pubspec name $pubspec_name with run-number build number $RUN_NUMBER"
             ;;
           manual)
@@ -76,6 +86,8 @@ runs:
             echo "build_name=$MANUAL_NAME" >> "$GITHUB_OUTPUT"
             echo "build_number=$MANUAL_NUMBER" >> "$GITHUB_OUTPUT"
             echo "build_args=--build-name=$MANUAL_NAME --build-number=$MANUAL_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "resolved_name=$MANUAL_NAME" >> "$GITHUB_OUTPUT"
+            echo "resolved_number=$MANUAL_NUMBER" >> "$GITHUB_OUTPUT"
             echo "Using manual version $MANUAL_NAME+$MANUAL_NUMBER"
             ;;
           *)
@@ -83,3 +95,7 @@ runs:
             exit 1
             ;;
         esac
+
+        if ! [[ "$pubspec_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::warning::pubspec.yaml version name '$pubspec_name' is not strict semver (X.Y.Z) — Google Play/App Store both accept this loosely, but non-semver names can confuse tooling that assumes it."
+        fi

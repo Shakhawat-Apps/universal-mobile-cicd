@@ -6,6 +6,10 @@ on:
       app_name:
         type: string
         required: true
+      ios_bundle_id:
+        description: Expected bundle id — if non-empty, validated against the Xcode project before building (catches config/app drift early)
+        type: string
+        default: ""
       working_directory:
         type: string
         default: "."
@@ -127,6 +131,26 @@ jobs:
           working_directory: ${{ inputs.working_directory }}
           version_strategy: ${{ inputs.version_strategy }}
 
+      - name: Validate iOS bundle id matches cicd.yml
+        if: inputs.ios_bundle_id != ''
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          EXPECTED_ID: ${{ inputs.ios_bundle_id }}
+        run: |
+          set -euo pipefail
+          pbxproj="ios/Runner.xcodeproj/project.pbxproj"
+          actual_id=$(grep -m1 'PRODUCT_BUNDLE_IDENTIFIER = ' "$pbxproj" | sed -E 's/.*PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);.*/\1/' | tr -d ' "')
+          if [ -z "$actual_id" ]; then
+            echo "::warning::Could not find PRODUCT_BUNDLE_IDENTIFIER in $pbxproj — skipping consistency check."
+            exit 0
+          fi
+          if [ "$actual_id" != "$EXPECTED_ID" ]; then
+            echo "::error title=Version/ID consistency::ios_bundle_id in cicd.yml ('$EXPECTED_ID') does not match PRODUCT_BUNDLE_IDENTIFIER in the Xcode project ('$actual_id'). App Store Connect deploys use the id from cicd.yml — a mismatch here means you would be managing the wrong App Store Connect listing. Fix whichever one is stale."
+            exit 1
+          fi
+          echo "Bundle id consistent: $actual_id"
+
       - name: flutter pub get
         run: flutter pub get
 
@@ -180,9 +204,11 @@ jobs:
         uses: Shakhawat1610/universal-mobile-cicd/actions/artifact-naming@v1
         with:
           app_name: ${{ inputs.app_name }}
-          platform: ios-ipa
+          platform: ios
+          extension: ipa
           flavor: ${{ inputs.flavor }}
-          build_name: ${{ steps.version.outputs.build_name }}
+          build_name: ${{ steps.version.outputs.resolved_name }}
+          build_number: ${{ steps.version.outputs.resolved_number }}
           working_directory: ${{ inputs.working_directory }}
 
       - name: Upload IPA
