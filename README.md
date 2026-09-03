@@ -50,6 +50,7 @@ See [docs/onboarding.md](docs/onboarding.md). In short:
 
 - [onboarding.md](docs/onboarding.md) — add a new app to the platform
 - [secrets-and-environments.md](docs/secrets-and-environments.md) — full secrets/variables/environments reference
+- [shared-credentials-architecture.md](docs/shared-credentials-architecture.md) — the org-level credential model for multiple apps, and exactly which credentials can/can't be shared
 - [android-signing.md](docs/android-signing.md)
 - [ios-signing.md](docs/ios-signing.md)
 - [firebase.md](docs/firebase.md) — optional backend deploy
