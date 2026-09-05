@@ -156,7 +156,14 @@ jobs:
 
       - name: Install CocoaPods dependencies
         working-directory: ${{ inputs.working_directory }}/ios
-        run: pod install --repo-update
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f Podfile ]; then
+            pod install --repo-update
+          else
+            echo "No ios/Podfile yet (normal for a freshly-scaffolded app with no plugins needing native iOS code) — flutter build generates and installs CocoaPods dependencies itself when needed, so this step is a no-op here."
+          fi
 
       - name: Build (no-codesign)
         if: inputs.codesign == false
