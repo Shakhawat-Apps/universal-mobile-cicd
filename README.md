@@ -23,7 +23,19 @@ Every stage above is independently optional and config-driven: `testing_enabled`
 
 ## Quick start
 
-See [docs/onboarding.md](docs/onboarding.md). In short:
+**One command** (see [docs/app-onboarding.md](docs/app-onboarding.md)):
+
+```powershell
+.\bootstrap-new-app.ps1 -AppName "DuaSphere" -SourcePath "C:\Users\USER\Desktop\DuaSphere"
+```
+
+Creates the private repo, detects your app's real Android/iOS ids,
+generates `cicd.yml`/`ci-cd.yml`, provisions whatever secrets you already
+have staged locally, and reports exactly what's still `NOT_CONFIGURED`.
+Idempotent — safe to re-run. `-DryRun` shows the full plan without
+touching anything.
+
+**Manual, step by step** (see [docs/onboarding.md](docs/onboarding.md)):
 
 1. Copy [templates/cicd.yml](templates/cicd.yml) to `.github/cicd.yml` in your app repo, fill in the fields that apply.
 2. Copy [templates/ci-cd.yml](templates/ci-cd.yml) to `.github/workflows/ci-cd.yml`.
@@ -44,11 +56,13 @@ See [docs/onboarding.md](docs/onboarding.md). In short:
 | `scripts/` | The actual logic behind config loading, secret validation, and each store's API calls. |
 | `schemas/app-cicd.schema.json` | Schema for a consumer app's `.github/cicd.yml`. |
 | `templates/` | Starter files to copy into a new consumer app repo. |
+| `bootstrap-new-app.ps1` | One-command onboarding — automates the "copy templates, fill in, provision secrets" steps below. |
 | `docs/` | Everything below. |
 
 ## Documentation
 
-- [onboarding.md](docs/onboarding.md) — add a new app to the platform
+- [app-onboarding.md](docs/app-onboarding.md) — one-command onboarding via `bootstrap-new-app.ps1`
+- [onboarding.md](docs/onboarding.md) — the manual, step-by-step version of the same process
 - [secrets-and-environments.md](docs/secrets-and-environments.md) — full secrets/variables/environments reference
 - [shared-credentials-architecture.md](docs/shared-credentials-architecture.md) — the org-level credential model for multiple apps, and exactly which credentials can/can't be shared
 - [android-signing.md](docs/android-signing.md)
