@@ -8,7 +8,7 @@
 # one here.
 #
 # Triggers:
-#   - push to main / pull_request -> whatever deployment_mode cicd.yml
+#   - push to the repository's default branch / pull_request -> whatever deployment_mode cicd.yml
 #     configures (defaults to build-only: builds + artifacts, no deploy).
 #   - push of a version tag (v1.2.3) -> deployment_mode is forced to
 #     `full`, regardless of cicd.yml's default. This is the "git push a

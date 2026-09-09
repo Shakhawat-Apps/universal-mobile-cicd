@@ -35,19 +35,22 @@ This does, in order:
    leaves it alone. Never deletes a repo, never flips private to public.
 2. **Detection** — reads `pubspec.yaml`, `android/app/build.gradle(.kts)`
    (`applicationId`), `ios/Runner.xcodeproj/project.pbxproj`
-   (`PRODUCT_BUNDLE_IDENTIFIER`), and Firebase config file presence.
-   Never invents an id it can't find — a missing Android/iOS identifier is
-   left as a `# TODO` in the generated `cicd.yml` instead of a guess.
+   (`PRODUCT_BUNDLE_IDENTIFIER`), the actual GitHub default branch, and
+   canonical Firebase project mapping. It never invents an id; a missing id
+   for an enabled source platform stops before generating config.
 3. **`.github/cicd.yml`** — generated from this repo's own
    `templates/cicd.yml` shape, filled in with the detected values.
    Skipped entirely if the file already exists — an existing app's config
    is never overwritten.
 4. **`.github/workflows/ci-cd.yml`** — generated from
    `templates/ci-cd.yml`, pinned to `Shakhawat-Apps/universal-mobile-cicd@v1`.
-   Same non-destructive rule: if one already exists, it's checked (and a
-   warning printed if it points somewhere unexpected) but never rewritten.
-5. **Schema validation** — runs `scripts/validate_config.py` against the
-   generated config, same validator any app can run by hand.
+   Its push trigger is set to the repository's reported default branch
+   (`main`, `master`, or a custom branch). An existing caller is preserved,
+   but a wrong branch/reusable-workflow target is a hard validation failure.
+5. **Mandatory validation** — checks the config schema and the caller's YAML,
+   reusable-workflow target, inherited secrets, and default-branch trigger.
+   Invalid existing or generated files stop non-zero before secret upload,
+   commit, or push. `-Validate:$false` cannot bypass these safety gates.
 6. **Secret provisioning** — see below.
 7. **Git wiring** — `git init`/`remote add` if needed, then a commit
    containing *only* the two generated files (never any of the app's own
@@ -90,6 +93,8 @@ Running the same command twice is safe:
 
 - an existing repo is detected and left alone (ownership/visibility never
   changed)
+- every configured `origin` fetch/push URL must resolve to the requested
+  GitHub owner/repository; a mismatch stops before any mutation or push
 - an existing `cicd.yml`/`ci-cd.yml` is left alone
 - a secret already set on the repo is **never re-uploaded or rotated** —
   the script checks `gh secret list` first and skips anything already
@@ -158,11 +163,18 @@ in the matrix; Android CI/build keeps working regardless.
 
 ## Other providers
 
-Firebase, Samsung, Huawei, and Amazon all follow the same pattern:
-`DISABLED` if not turned on in `cicd.yml`, `NOT_CONFIGURED` if enabled but
-no local credential file exists yet, `READY` once both are true. None of
-their adapters were changed for onboarding — the script only provisions
-the secrets their existing `reusable-*.yml` files already declare.
+Firebase backend deployment is enabled only when both `firebase.json` and a
+valid `.firebaserc` `projects.default` mapping exist. Mobile client files
+(`google-services.json` / `GoogleService-Info.plist`) never enable backend
+deployment on their own. If present, their project ids must agree with the
+canonical mapping; a mismatch is a hard failure. A staged Firebase service
+account is also checked against that project before upload.
+
+Firebase, Samsung, Huawei, and Amazon use the same readiness vocabulary:
+`DISABLED` when the capability is off, `NOT_CONFIGURED` when it is enabled
+but no required secret is present, `BLOCKED` for partial/staged-but-unavailable
+state, and `READY` only when the validated config enables it and every required
+secret name is verifiably present on the repository.
 
 ## Troubleshooting
 

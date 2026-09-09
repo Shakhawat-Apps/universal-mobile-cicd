@@ -10,6 +10,7 @@ to run locally before committing:
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -24,11 +25,17 @@ except ImportError:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("Usage: validate_config.py path/to/cicd.yml")
-        return 2
+    parser = argparse.ArgumentParser(description="Validate an app CI/CD YAML file.")
+    parser.add_argument("config_path")
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="emit_json",
+        help="emit the validated YAML mapping as JSON for trusted callers",
+    )
+    args = parser.parse_args()
 
-    config_path = sys.argv[1]
+    config_path = args.config_path
     schema_path = os.path.join(os.path.dirname(__file__), "..", "schemas", "app-cicd.schema.json")
 
     with open(schema_path, "r", encoding="utf-8") as f:
@@ -44,7 +51,10 @@ def main() -> int:
             print(f"::error::{config_path}: {path}: {e.message}")
         return 1
 
-    print(f"{config_path} is valid.")
+    if args.emit_json:
+        print(json.dumps(config, separators=(",", ":")))
+    else:
+        print(f"{config_path} is valid.")
     return 0
 
 
