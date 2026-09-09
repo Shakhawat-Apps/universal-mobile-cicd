@@ -4,7 +4,7 @@
 
 - **Repository secrets** (Settings → Secrets and variables → Actions → Secrets) — the default. Fine for a single-app repo.
 - **Environment secrets** (Settings → Environments → `production` → Secrets) — scoped to jobs that declare `environment: production`. Use this for anything you only want available to a gated production deploy, not to every PR build. Deploy jobs in this platform set `environment:` automatically for production-track releases (see [release-approval.md](release-approval.md)).
-- **Organization secrets** — only available if the portfolio's repos move under a GitHub Organization (they currently don't; `Shakhawat1610` is a personal account, which has no org-secrets feature). Worth doing once there are several apps sharing the same Google Play / Apple credentials, to avoid configuring the same secret N times. Until then, configure secrets per repo. See [shared-credentials-architecture.md](shared-credentials-architecture.md) for exactly which credentials can move to org level and which must always stay per-repo.
+- **Organization secrets** — available to selected repositories in `Shakhawat-Apps`. Use only for genuinely account-shareable credentials and explicitly grant each consumer repository access. Android keystores and app-specific Firebase/provisioning material remain repository-scoped. See [shared-credentials-architecture.md](shared-credentials-architecture.md).
 
 Non-sensitive values (a Workload Identity Federation provider name, a service account *email*, an app id) can go in **Variables** instead of **Secrets** — they're not credentials, and variables are visible in logs/UI which makes debugging easier. This platform accepts them as secrets too if that's simpler for you; it never treats their absence differently based on which one you used.
 
@@ -12,7 +12,7 @@ Non-sensitive values (a Workload Identity Federation provider name, a service ac
 
 | Secret | Used by | Required when |
 |---|---|---|
-| `ANDROID_KEYSTORE_BASE64` | Android build | `enabled_platforms` includes `android` and you want a release-signed build (required if `google_play` is enabled) |
+| `ANDROID_KEYSTORE_BASE64` | Android build | `enabled_platforms` includes `android` and `build_mode` is `release` |
 | `ANDROID_KEYSTORE_PASSWORD` | Android build | alongside the above |
 | `ANDROID_KEY_ALIAS` | Android build | alongside the above |
 | `ANDROID_KEY_PASSWORD` | Android build | alongside the above |
@@ -30,9 +30,14 @@ Non-sensitive values (a Workload Identity Federation provider name, a service ac
 
 Every deploy job validates its required secrets as its first step and fails with the exact missing names if anything's absent — see each store's own doc for the one-time setup that produces these values. **Disabled features never require their secrets** — leaving `firebase_enabled: false` or a store out of `enabled_stores` means that job never even runs, let alone checks for credentials it doesn't need.
 
+Bootstrap readiness uses exactly five states: `READY`, `BLOCKED`, `DISABLED`,
+`NOT_CONFIGURED`, and `FAILED`. Secret-name presence alone is insufficient for
+Android `READY`: the local keystore, alias, and passwords must first pass a real
+sign/verify probe. Invalid material is `FAILED` and returns non-zero.
+
 ## Environments and production protection
 
-This platform targets a GitHub Environment (default name `production`, configurable via `production_environment` in `cicd.yml`) for any deploy job whose `release_track` looks like a full public release (`production`, `app-store`, `appstore`). Create the environment under Settings → Environments, and add required reviewers there if your GitHub plan supports it for private repos (GitHub Pro/Team/Enterprise — environment protection rules on *private* repos are not available on the Free plan; they are available on Free for *public* repos). If your plan doesn't support required reviewers, the practical equivalent is: keep production deploys behind `workflow_dispatch` (a human has to explicitly trigger the run) rather than an automatic push trigger, and restrict who has push/write access to the repo.
+This platform targets a GitHub Environment (default name `production`, configurable via `production_environment` in `cicd.yml`) for any deploy job whose `release_track` looks like a full public release (`production`, `app-store`, `appstore`). Configure protection in repository Settings according to the current GitHub plan. If required reviewers are unavailable, keep production deploys behind `workflow_dispatch` and restrict write access.
 
 ## `secrets: inherit`
 

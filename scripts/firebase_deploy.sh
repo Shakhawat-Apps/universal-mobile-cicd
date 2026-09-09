@@ -30,7 +30,7 @@ trap 'rm -f "$CRED_FILE"' EXIT
 echo "Deploying Firebase targets [$DEPLOY_TARGETS] to project $FIREBASE_PROJECT_ID..."
 (
   cd "$WORKING_DIRECTORY"
-  npx --yes firebase-tools@latest deploy \
+  npx --yes firebase-tools@15.29.0 deploy \
     --project "$FIREBASE_PROJECT_ID" \
     --only "$DEPLOY_TARGETS" \
     --non-interactive

@@ -1,8 +1,8 @@
 # One-command app onboarding
 
-`bootstrap-new-app.ps1` (repo root) automates the manual steps in
-[onboarding.md](onboarding.md) — repo creation, config/workflow file
-generation, secret provisioning, and validation — for a Flutter app that
+`bootstrap-new-app.ps1` (repo root) is the canonical implementation for
+repo creation, config/workflow generation, secret provisioning, and
+validation for a Flutter app that
 already exists locally. It does not reimplement the platform: it only
 wires a new app onto the same `mobile-pipeline.yml` every other app uses.
 
@@ -17,9 +17,9 @@ wires a new app onto the same `mobile-pipeline.yml` every other app uses.
 4. Whatever store/provider credentials you already have, staged under
    `C:\Users\USER\Desktop\CI-CD-Credentials\credentials\` — see
    [shared-credentials-architecture.md](shared-credentials-architecture.md)
-   and the credential source section below. None of this is required to
-   onboard — a store/credential you haven't set up yet just comes back
-   `NOT_CONFIGURED` and CI/build still works.
+   and the credential source section below. Credentials are not required to
+   generate and validate onboarding files. However, every Android `release`
+   build requires a valid app-specific signing set and fails without it.
 
 ## One-command onboarding
 
@@ -43,7 +43,8 @@ This does, in order:
    Skipped entirely if the file already exists — an existing app's config
    is never overwritten.
 4. **`.github/workflows/ci-cd.yml`** — generated from
-   `templates/ci-cd.yml`, pinned to `Shakhawat-Apps/universal-mobile-cicd@v1`.
+   `templates/ci-cd.yml`, pinned to the immutable
+   `Shakhawat-Apps/universal-mobile-cicd@v1.5.0` release.
    Its push trigger is set to the repository's reported default branch
    (`main`, `master`, or a custom branch). An existing caller is preserved,
    but a wrong branch/reusable-workflow target is a hard validation failure.
@@ -205,8 +206,8 @@ secret name is verifiably present on the repository.
   local-file → `gh secret set`, one direction only.
 - Android signing material is always app-specific and this script never
   copies one app's keystore into another app's secrets.
-- A missing/blocked provider never disables unrelated CI — Android build
-  keeps working even when every store is `NOT_CONFIGURED`.
+- A missing/blocked store never disables unrelated analysis/tests. Android
+  release builds still require valid Android signing; store credentials do not.
 
 ## What's still genuinely manual
 

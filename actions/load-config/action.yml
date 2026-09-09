@@ -120,9 +120,17 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Ensure PyYAML is available
+    - name: Install pinned configuration-validation dependencies
       shell: bash
-      run: python3 -c "import yaml" 2>/dev/null || pip install --quiet PyYAML
+      run: >-
+        python3 -m pip install --quiet --disable-pip-version-check
+        --requirement "${GITHUB_ACTION_PATH}/../../requirements/validation.txt"
+
+    - name: Validate checked-in configuration schema
+      shell: bash
+      env:
+        CICD_CONFIG_PATH: ${{ inputs.config_path }}
+      run: python3 "${GITHUB_ACTION_PATH}/../../scripts/validate_config.py" "$CICD_CONFIG_PATH"
 
     - name: Load and merge configuration
       id: load

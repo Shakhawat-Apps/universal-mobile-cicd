@@ -5,8 +5,8 @@ description: >
   `hasReleaseKeystore` Gradle convention (see
   https://flutter.dev/to/review-gradle-config). Does nothing — and does
   NOT invent or fall back to debug signing — when the keystore secret is
-  absent; the calling workflow decides whether that's acceptable (it is
-  for a CI-only build, it is not for a production release job).
+  absent; the calling workflow permits that only for non-release builds.
+  Every release AAB requires this action to restore and validate the key.
 
 inputs:
   working_directory:

@@ -12,7 +12,7 @@ inputs:
       channel's latest release; pin an exact version for reproducible
       builds.
     required: false
-    default: stable
+    default: "3.44.6"
   working_directory:
     description: Directory containing pubspec.yaml
     required: false
@@ -50,7 +50,7 @@ runs:
 
     - name: Setup Java
       if: inputs.setup_java == 'true'
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
       with:
         distribution: temurin
         java-version: ${{ inputs.java_version }}
@@ -58,14 +58,14 @@ runs:
 
     - name: Setup Flutter (channel)
       if: steps.detect.outputs.is_channel == 'true'
-      uses: subosito/flutter-action@v2
+      uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
       with:
         channel: ${{ inputs.flutter_version }}
         cache: true
 
     - name: Setup Flutter (pinned version)
       if: steps.detect.outputs.is_channel == 'false'
-      uses: subosito/flutter-action@v2
+      uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
       with:
         flutter-version: ${{ inputs.flutter_version }}
         cache: true

@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """
-Local pre-push validator for an app's .github/cicd.yml against
-schemas/app-cicd.schema.json. Not part of the runtime pipeline (which does
-its own semantic validation in load_config.py) — this is for a developer
-to run locally before committing:
+Validator for an app's .github/cicd.yml against
+schemas/app-cicd.schema.json. The load-config action runs this in CI before
+semantic validation; developers can also run it locally before committing:
 
-    pip install pyyaml jsonschema
+    pip install -r requirements/validation.txt
     python scripts/validate_config.py path/to/.github/cicd.yml
 """
 from __future__ import annotations

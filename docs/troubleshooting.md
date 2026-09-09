@@ -16,7 +16,7 @@ Check whether that job's `needs:` list includes a job that was itself `skipped` 
 
 ## GitHub-hosted runner build fails with "No space left on device"
 
-Seen for real during validation on a large Flutter app (QuranSphere) — `ubuntu-latest` runners ship with ~14GB free, which Gradle/R8 release-bundle packaging for an app with substantial bundled assets can exceed. `reusable-android.yml` now reclaims space (unused dotnet/Haskell toolchains, Android emulator system images, PowerShell, Chromium, dangling Docker images — none of which a Flutter/Gradle build touches) as its first real step. If you still hit this on an even larger app, the same step is the place to extend — GitHub-hosted runners can't be given more disk, so the only lever is freeing what's already there or moving to a self-hosted/larger runner.
+Seen for real during validation on a large Flutter app (QuranSphere) — GitHub-hosted Ubuntu runners have limited free space, which Gradle/R8 release-bundle packaging for an app with substantial bundled assets can exceed. `reusable-android.yml` reclaims unused toolchains/images as its first real step. If this remains insufficient, use a larger/self-hosted runner; do not clean application working trees.
 
 ## "X deployment is enabled but required secrets are not configured"
 
@@ -45,7 +45,7 @@ Check `enabled_stores` in `.github/cicd.yml`. A store not listed there gets no j
 
 ## Deploy job ran on a pull_request when it shouldn't have
 
-This platform prevents this at the workflow-graph level (see [release-approval.md](release-approval.md)) — if you're seeing it happen, first confirm you're actually calling `mobile-pipeline.yml@v1` from this repo and not a modified copy, then open an issue; this would be a real bug.
+This platform prevents this at the workflow-graph level (see [release-approval.md](release-approval.md)). Confirm the caller uses an immutable release such as `mobile-pipeline.yml@v1.5.0`, not `@main` or a modified copy; an unexpected deploy is a platform defect and must fail closed.
 
 ## "No .aab/.apk/.ipa file found in downloaded artifact"
 

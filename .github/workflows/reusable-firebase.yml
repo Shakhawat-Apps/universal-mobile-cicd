@@ -34,11 +34,11 @@ permissions:
 jobs:
   deploy:
     name: Deploy Firebase (${{ inputs.deploy_targets }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: ${{ inputs.target_environment }}
     steps:
       - name: Validate secrets
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/validate-secrets@v1
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/validate-secrets@v1.5.0
         with:
           store_label: Firebase
           mode: all
@@ -46,17 +46,17 @@ jobs:
           secret_present: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Checkout universal-mobile-cicd scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Shakhawat-Apps/universal-mobile-cicd
-          ref: v1
+          ref: v1.5.0
           path: .cicd-platform
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
 

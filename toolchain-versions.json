@@ -1,0 +1,31 @@
+{
+  "platform_release": "v1.5.0",
+  "flutter": "3.44.6",
+  "firebase_tools": "15.29.0",
+  "python": "3.12",
+  "java": "17",
+  "runners": {
+    "linux": "ubuntu-24.04",
+    "macos": "macos-15",
+    "windows": "windows-2022"
+  },
+  "actions": {
+    "actions/checkout": "11d5960a326750d5838078e36cf38b85af677262",
+    "actions/upload-artifact": "ea165f8d65b6e75b540449e92b4886f43607fa02",
+    "actions/download-artifact": "d3f86a106a0bac45b974a628896c90dbdf5c8093",
+    "actions/setup-node": "49933ea5288caeca8642d1e84afbd3f7d6820020",
+    "actions/setup-java": "b6effb05e454b25005698d916606bdc6ffcbf961",
+    "actions/setup-python": "ece7cb06caefa5fff74198d8649806c4678c61a1",
+    "subosito/flutter-action": "1a449444c387b1966244ae4d4f8c696479add0b2",
+    "reactivecircus/android-emulator-runner": "a421e43855164a8197daf9d8d40fe71c6996bb0d",
+    "google-github-actions/auth": "c200f3691d83b41bf9bbd8638997a462592937ed"
+  },
+  "python_dependencies": {
+    "PyYAML": "6.0.3",
+    "jsonschema": "4.26.0",
+    "google-api-python-client": "2.200.0",
+    "google-auth": "2.57.1",
+    "PyJWT": "2.13.0",
+    "cryptography": "48.0.1"
+  }
+}

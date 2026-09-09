@@ -4,22 +4,23 @@ Loads a consumer app's .github/cicd.yml, merges it with explicit
 workflow_call input overrides (overrides win when non-empty), applies
 defaults, validates the result, and writes GITHUB_OUTPUT lines.
 
-Only the Python standard library + PyYAML is used (PyYAML ships on
-GitHub-hosted ubuntu-latest runners; if it's ever missing the composite
-action pip-installs it before calling this script).
+Only the Python standard library + PyYAML is used. The composite action
+installs the exact version declared in requirements/validation.txt before
+calling this script.
 """
 from __future__ import annotations
 
 import os
 import sys
 import json
+import xml.etree.ElementTree as ET
 
 import yaml
 
 DEFAULTS = {
     "app_name": "",
     "working_directory": ".",
-    "flutter_version": "stable",
+    "flutter_version": "3.44.6",
     "android_application_id": "",
     "ios_bundle_id": "",
     "flavor": "",
@@ -67,6 +68,92 @@ DEPLOYMENT_MODE_ALIASES = {
     "build_and_deploy": "full",
 }
 PRODUCTION_TRACK_NAMES = {"production", "app-store", "appstore"}
+
+
+def firebase_mapping_errors(merged: dict) -> list[str]:
+    """Validate the canonical deploy mapping from checked-in project files.
+
+    Mobile SDK files alone never enable Firebase deployment. When deployment is
+    explicitly enabled, firebase.json plus .firebaserc projects.default are
+    mandatory and every present mobile config must map to the same project.
+    """
+    if not merged["firebase_enabled"]:
+        return []
+
+    root = os.path.abspath(str(merged["working_directory"]))
+    firebase_json = os.path.join(root, "firebase.json")
+    firebase_rc = os.path.join(root, ".firebaserc")
+    errors: list[str] = []
+    if not os.path.isfile(firebase_json) or not os.path.isfile(firebase_rc):
+        return [
+            "firebase_enabled is true but firebase.json and .firebaserc are not both present "
+            f"under working_directory={merged['working_directory']!r}"
+        ]
+
+    try:
+        with open(firebase_json, "r", encoding="utf-8") as handle:
+            firebase_doc = json.load(handle)
+        if not isinstance(firebase_doc, dict):
+            errors.append("firebase.json must contain a JSON object")
+    except (OSError, json.JSONDecodeError) as exc:
+        errors.append(f"firebase.json is invalid: {exc}")
+
+    try:
+        with open(firebase_rc, "r", encoding="utf-8") as handle:
+            rc_doc = json.load(handle)
+        mapped_project = str((rc_doc.get("projects") or {}).get("default") or "").strip()
+    except (OSError, json.JSONDecodeError, AttributeError) as exc:
+        errors.append(f".firebaserc is invalid: {exc}")
+        mapped_project = ""
+
+    configured_project = str(merged["firebase_project_id"]).strip()
+    if not mapped_project:
+        errors.append(".firebaserc must define a non-empty projects.default")
+    elif mapped_project != configured_project:
+        errors.append(
+            f"firebase_project_id {configured_project!r} does not match .firebaserc "
+            f"projects.default {mapped_project!r}"
+        )
+
+    android_config = os.path.join(root, "android", "app", "google-services.json")
+    if os.path.isfile(android_config):
+        try:
+            with open(android_config, "r", encoding="utf-8") as handle:
+                android_doc = json.load(handle)
+            android_project = str(
+                (android_doc.get("project_info") or {}).get("project_id") or ""
+            ).strip()
+            if not android_project:
+                errors.append("google-services.json has no project_info.project_id")
+            elif mapped_project and android_project != mapped_project:
+                errors.append(
+                    f"google-services.json project {android_project!r} does not match "
+                    f".firebaserc projects.default {mapped_project!r}"
+                )
+        except (OSError, json.JSONDecodeError, AttributeError) as exc:
+            errors.append(f"google-services.json is invalid: {exc}")
+
+    ios_config = os.path.join(root, "ios", "Runner", "GoogleService-Info.plist")
+    if os.path.isfile(ios_config):
+        try:
+            plist = ET.parse(ios_config).getroot()
+            children = list(plist.find("dict") or [])
+            ios_project = ""
+            for index, node in enumerate(children[:-1]):
+                if node.tag == "key" and node.text == "PROJECT_ID":
+                    ios_project = str(children[index + 1].text or "").strip()
+                    break
+            if not ios_project:
+                errors.append("GoogleService-Info.plist has no PROJECT_ID")
+            elif mapped_project and ios_project != mapped_project:
+                errors.append(
+                    f"GoogleService-Info.plist project {ios_project!r} does not match "
+                    f".firebaserc projects.default {mapped_project!r}"
+                )
+        except (OSError, ET.ParseError) as exc:
+            errors.append(f"GoogleService-Info.plist is invalid: {exc}")
+
+    return errors
 
 
 def load_yaml_config(path: str) -> dict:
@@ -183,6 +270,11 @@ def main() -> int:
             errors.append(f"enabled_stores includes {store} but {id_field} is not set in cicd.yml")
     if merged["firebase_enabled"] and not str(merged["firebase_project_id"]).strip():
         errors.append("firebase_enabled is true but firebase_project_id is not set in cicd.yml")
+    if "android" in merged["enabled_platforms"] and not str(merged["android_application_id"]).strip():
+        errors.append("enabled_platforms includes android but android_application_id is not set")
+    if "ios" in merged["enabled_platforms"] and not str(merged["ios_bundle_id"]).strip():
+        errors.append("enabled_platforms includes ios but ios_bundle_id is not set")
+    errors.extend(firebase_mapping_errors(merged))
 
     if errors:
         for e in errors:

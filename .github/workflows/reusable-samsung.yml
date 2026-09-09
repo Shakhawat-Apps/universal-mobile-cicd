@@ -30,11 +30,11 @@ permissions:
 jobs:
   deploy:
     name: Deploy to Samsung Galaxy Store
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: ${{ inputs.target_environment }}
     steps:
       - name: Validate secrets
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/validate-secrets@v1
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/validate-secrets@v1.5.0
         with:
           store_label: Samsung Galaxy Store
           mode: all
@@ -43,7 +43,7 @@ jobs:
             ${{ secrets.SAMSUNG_SERVICE_ACCOUNT_ID != '' }},${{ secrets.SAMSUNG_SERVICE_ACCOUNT_PRIVATE_KEY != '' }},${{ secrets.SAMSUNG_SELLER_ID != '' }}
 
       - name: Download binary artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ inputs.aab_artifact_name != '' && inputs.aab_artifact_name || inputs.apk_artifact_name }}
           path: ./artifact
@@ -61,14 +61,16 @@ jobs:
           echo "path=$bin" >> "$GITHUB_OUTPUT"
 
       - name: Checkout universal-mobile-cicd scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Shakhawat-Apps/universal-mobile-cicd
-          ref: v1
+          ref: v1.5.0
           path: .cicd-platform
 
-      - name: Install dependencies
-        run: pip install --quiet PyJWT cryptography
+      - name: Install pinned dependencies
+        run: >-
+          python3 -m pip install --quiet --disable-pip-version-check
+          --requirement .cicd-platform/requirements/samsung.txt
 
       - name: Deploy to Samsung Galaxy Store
         shell: bash

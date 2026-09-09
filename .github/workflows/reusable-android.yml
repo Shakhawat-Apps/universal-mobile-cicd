@@ -15,7 +15,7 @@ on:
         default: "."
       flutter_version:
         type: string
-        default: stable
+        default: "3.44.6"
       flavor:
         type: string
         default: ""
@@ -65,7 +65,7 @@ permissions:
 jobs:
   build:
     name: Android — build${{ inputs.build_apk && ' APK +' || '' }} AAB
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: ${{ inputs.working_directory }}
@@ -77,9 +77,9 @@ jobs:
       debug_certificate_sha256: ${{ steps.debug_certificate.outputs.certificate_sha256 }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      # GitHub-hosted ubuntu-latest runners ship ~14GB free, which a large
+      # GitHub-hosted Ubuntu runners ship limited free space, which a large
       # Flutter app's Gradle/R8 release bundle step can exhaust (confirmed
       # by a real "No space left on device" failure during validation on
       # QuranSphere — a large app with substantial bundled audio/asset
@@ -99,7 +99,7 @@ jobs:
           df -h /
 
       - name: Setup Flutter + Java
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/setup-flutter@v1
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/setup-flutter@v1.5.0
         with:
           flutter_version: ${{ inputs.flutter_version }}
           working_directory: ${{ inputs.working_directory }}
@@ -107,7 +107,7 @@ jobs:
 
       - name: Restore Android signing
         id: signing
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/android-signing@v1
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/android-signing@v1.5.0
         with:
           working_directory: ${{ inputs.working_directory }}
           keystore_base64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -167,7 +167,7 @@ jobs:
 
       - name: Resolve version
         id: version
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/resolve-version@v1
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/resolve-version@v1.5.0
         with:
           working_directory: ${{ inputs.working_directory }}
           version_strategy: ${{ inputs.version_strategy }}
@@ -183,13 +183,13 @@ jobs:
           gradle_file="android/app/build.gradle.kts"
           [ -f "$gradle_file" ] || gradle_file="android/app/build.gradle"
           if [ ! -f "$gradle_file" ]; then
-            echo "::warning::No android/app/build.gradle(.kts) found — skipping applicationId consistency check."
-            exit 0
+            echo "::error::No android/app/build.gradle(.kts) found; android_application_id cannot be verified."
+            exit 1
           fi
           actual_id=$(grep -oE 'applicationId\s*=?\s*"[^"]+"' "$gradle_file" | head -1 | grep -oE '"[^"]+"' | tr -d '"')
           if [ -z "$actual_id" ]; then
-            echo "::warning::Could not find applicationId in $gradle_file — skipping consistency check."
-            exit 0
+            echo "::error::Could not find applicationId in $gradle_file; refusing an unverifiable Android build."
+            exit 1
           fi
           if [ "$actual_id" != "$EXPECTED_ID" ]; then
             echo "::error title=Version/ID consistency::android_application_id in cicd.yml ('$EXPECTED_ID') does not match applicationId in $gradle_file ('$actual_id'). Google Play deploys use the id from cicd.yml — a mismatch here means you would be managing the wrong Play Console listing. Fix whichever one is stale."
@@ -252,7 +252,7 @@ jobs:
       - name: Cryptographically verify release AAB signer
         if: inputs.build_mode == 'release'
         id: verify_aab
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/verify-android-aab@v1
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/verify-android-aab@v1.5.0
         with:
           aab_path: ${{ inputs.working_directory }}/${{ steps.aab_path.outputs.path }}
           expected_certificate_sha256: ${{ steps.signing.outputs.certificate_sha256 }}
@@ -261,7 +261,7 @@ jobs:
 
       - name: Resolve AAB artifact name
         id: aab_name
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1.5.0
         with:
           app_name: ${{ inputs.app_name }}
           platform: android
@@ -274,7 +274,7 @@ jobs:
       - name: Resolve APK artifact name
         if: inputs.build_apk == true
         id: apk_name
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1.5.0
         with:
           app_name: ${{ inputs.app_name }}
           platform: android
@@ -285,7 +285,7 @@ jobs:
           working_directory: ${{ inputs.working_directory }}
 
       - name: Upload AAB
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ steps.aab_name.outputs.artifact_name }}
           path: |
@@ -296,7 +296,7 @@ jobs:
 
       - name: Upload APK
         if: inputs.build_apk == true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ steps.apk_name.outputs.artifact_name }}
           path: ${{ inputs.working_directory }}/${{ steps.apk_path.outputs.path }}

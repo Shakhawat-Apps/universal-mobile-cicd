@@ -1,5 +1,10 @@
 # Migration case study: QuranSphere
 
+> Historical evidence only. This records the original migration and its then-current
+> refs; it is not canonical setup guidance and must not be used instead of
+> [architecture.md](architecture.md), [app-onboarding.md](app-onboarding.md), or
+> [versioning.md](versioning.md). Phase 3 did not modify QuranSphere application code.
+
 A worked example of moving a real app off ad hoc CI/CD onto this platform,
 including the actual bugs found and fixed along the way. Useful as a
 template for any future app that has existing hand-rolled workflows to

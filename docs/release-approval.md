@@ -34,7 +34,7 @@ This is enforced in the workflow graph itself (`mobile-pipeline.yml`'s job condi
 A deploy job targets the `production` GitHub Environment (configurable via `production_environment`) whenever its `release_track` looks like a full public release (`production`, `app-store`, `appstore`). Two things follow from targeting an Environment:
 
 1. **Secret scoping** — you can put credentials only production deploys should see under that Environment's own secrets instead of the repo's general secrets.
-2. **Required reviewers**, if your plan supports them — Settings → Environments → `production` → Deployment protection rules → Required reviewers. On GitHub Free, this is available for public repos but not private ones (Pro/Team/Enterprise required for private-repo environment protection). If you're on Free with a private repo, the practical substitute is: don't put `main`-push-triggered production deploys in your caller workflow — use `workflow_dispatch` for anything targeting `production`/`app-store` release tracks, so a human explicitly starts the run.
+2. **Required reviewers**, when available for the repository and organization plan — Settings → Environments → `production` → Deployment protection rules → Required reviewers. Check the current GitHub plan documentation before relying on this control. If reviewer protection is unavailable, do not put `main`-push-triggered production deploys in the caller workflow; use `workflow_dispatch` for `production`/`app-store` release tracks so a human explicitly starts the run.
 
 ## Idempotency (reruns after a partial/prior success)
 

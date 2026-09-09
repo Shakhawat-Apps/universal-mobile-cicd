@@ -1,7 +1,7 @@
 # Copy this file to .github/cicd.yml in your app repo and fill in the
 # fields that apply. Anything you omit falls back to a safe default —
 # see schemas/app-cicd.schema.json for the full field list and
-# docs/onboarding.md for a walkthrough.
+# docs/app-onboarding.md for the canonical walkthrough.
 #
 # Nothing in here alone causes a store deployment: deploy jobs also
 # require deployment_mode to be deploy-only/full, the event to not be a

@@ -1,3 +1,20 @@
 __pycache__/
 *.pyc
 .DS_Store
+
+# Credential staging and signing material must never be tracked.
+credentials/
+.credentials/
+.cicd-secrets/
+*.jks
+*.keystore
+key.properties
+*.p12
+*.p8
+*.mobileprovision
+*-service-account.json
+GoogleService-Info.plist
+
+# Local regression output.
+.pytest_cache/
+.test-results/

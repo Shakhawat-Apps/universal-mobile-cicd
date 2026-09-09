@@ -10,7 +10,7 @@ app repo
 └── .github/
     ├── cicd.yml           <- your app's settings (package id, stores, etc.)
     └── workflows/
-        └── ci-cd.yml       <- ~15 lines, calls mobile-pipeline.yml@v1
+        └── ci-cd.yml       <- thin caller pinned to mobile-pipeline.yml@v1.5.0
                 ↓
       universal-mobile-cicd/.github/workflows/mobile-pipeline.yml
                 ↓
@@ -35,7 +35,7 @@ have staged locally, and reports exactly what's still `NOT_CONFIGURED`.
 Idempotent — safe to re-run. `-DryRun` shows the full plan without
 touching anything.
 
-**Manual, step by step** (see [docs/onboarding.md](docs/onboarding.md)):
+**Manual equivalent** (the canonical steps remain in [docs/app-onboarding.md](docs/app-onboarding.md)):
 
 1. Copy [templates/cicd.yml](templates/cicd.yml) to `.github/cicd.yml` in your app repo, fill in the fields that apply.
 2. Copy [templates/ci-cd.yml](templates/ci-cd.yml) to `.github/workflows/ci-cd.yml`.
@@ -57,12 +57,15 @@ touching anything.
 | `schemas/app-cicd.schema.json` | Schema for a consumer app's `.github/cicd.yml`. |
 | `templates/` | Starter files to copy into a new consumer app repo. |
 | `bootstrap-new-app.ps1` | One-command onboarding — automates the "copy templates, fill in, provision secrets" steps below. |
+| `toolchain-versions.json` | Canonical platform/toolchain/action/dependency pins. |
+| `tests/` | Automated bootstrap, signing, security, policy, and mocked-adapter regressions. |
 | `docs/` | Everything below. |
 
 ## Documentation
 
-- [app-onboarding.md](docs/app-onboarding.md) — one-command onboarding via `bootstrap-new-app.ps1`
-- [onboarding.md](docs/onboarding.md) — the manual, step-by-step version of the same process
+- [architecture.md](docs/architecture.md) — canonical components, boundaries, and readiness semantics
+- [app-onboarding.md](docs/app-onboarding.md) — canonical onboarding via `bootstrap-new-app.ps1` or its manual equivalent
+- [onboarding.md](docs/onboarding.md) — compatibility index pointing to canonical guidance
 - [secrets-and-environments.md](docs/secrets-and-environments.md) — full secrets/variables/environments reference
 - [shared-credentials-architecture.md](docs/shared-credentials-architecture.md) — the org-level credential model for multiple apps, and exactly which credentials can/can't be shared
 - [android-signing.md](docs/android-signing.md)
@@ -74,7 +77,7 @@ touching anything.
 - [huawei.md](docs/huawei.md)
 - [amazon.md](docs/amazon.md)
 - [release-approval.md](docs/release-approval.md) — CI vs CD, production protection, deployment_mode
-- [versioning.md](docs/versioning.md) — how this repo is tagged and what the pin guarantees (and doesn't)
+- [versioning.md](docs/versioning.md) — immutable production pins and controlled upgrades
 - [troubleshooting.md](docs/troubleshooting.md)
 - [migration-quransphere.md](docs/migration-quransphere.md) — the concrete QuranSphere cutover, as a worked example
 
@@ -83,8 +86,10 @@ touching anything.
 Before pushing a change to any workflow/action/script:
 
 ```bash
-python3 -c "import yaml,glob; [yaml.safe_load(open(f, encoding='utf-8')) for f in glob.glob('.github/workflows/*.yml')+glob.glob('actions/*/action.yml')]"
+python3 -m pip install -r requirements/validation.txt -r requirements/google-play.txt -r requirements/samsung.txt
+python3 -m unittest discover -s tests -v
 python3 scripts/validate_workflow_graph.py   # cross-checks every uses:/with: against the target's declared inputs
+python3 scripts/security_scan.py
 python3 -m py_compile scripts/*.py
 bash -n scripts/*.sh
 ```
@@ -95,6 +100,6 @@ None of this replaces a real run — reusable-workflow bugs (reserved env var na
 
 - **CI and CD are separate.** A pull request builds and validates; it can never trigger a store deployment, regardless of configuration — this is enforced in `mobile-pipeline.yml`'s job conditions, not by convention.
 - **Nothing is silently skipped.** An enabled store with missing secrets fails the job with the exact secret names it needs, rather than skipping quietly or (worse) pretending to succeed.
-- **No invented credentials.** Every store adapter calls that store's real public API. None of them fabricate a successful deployment.
+- **No invented credentials.** Store-adapter regressions mock network clients and are reported only as mocks; real provider validation requires separately authorized credentials and runs.
 - **Signing is separated from deployment.** A build job can produce a signed artifact without ever talking to a store; a deploy job never re-derives signing, it just uploads what the build job already produced.
 - **Per-app configuration, not per-app forks.** Every app's specifics (package id, bundle id, flavor, stores) live in that app's own `.github/cicd.yml`; the platform code itself stays identical across every consumer.

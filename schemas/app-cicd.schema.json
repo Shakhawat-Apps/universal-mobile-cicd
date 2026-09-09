@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/Shakhawat-Apps/universal-mobile-cicd/schemas/app-cicd.schema.json",
   "title": "Universal Mobile CI/CD app configuration",
-  "description": "Schema for a consumer app's .github/cicd.yml. All fields are optional; unset fields fall back to sensible defaults documented in docs/onboarding.md.",
+  "description": "Schema for a consumer app's .github/cicd.yml. Defaults and required semantic combinations are documented in docs/app-onboarding.md.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -18,7 +18,7 @@
     "flutter_version": {
       "type": "string",
       "description": "Exact Flutter version (e.g. '3.44.6') or channel (stable|beta|dev|master). Pin an exact version for reproducible builds.",
-      "default": "stable"
+      "default": "3.44.6"
     },
     "android_application_id": {
       "type": "string",

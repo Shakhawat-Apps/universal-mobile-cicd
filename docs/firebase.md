@@ -38,7 +38,7 @@ firebase_deploy_targets: "firestore:rules,firestore:indexes,storage"
 
 ## What happens on deploy
 
-`scripts/firebase_deploy.sh`: writes the service-account JSON to a temp file, points `GOOGLE_APPLICATION_CREDENTIALS` at it, runs `npx firebase-tools@latest deploy --project <id> --only <targets> --non-interactive` from `working_directory`, then removes the temp credential file regardless of outcome. Fails clearly (and immediately, before touching Firebase) if `firebase.json` isn't found in the working directory.
+`scripts/firebase_deploy.sh`: writes the service-account JSON to a temp file, points `GOOGLE_APPLICATION_CREDENTIALS` at it, runs the exact `firebase-tools` version declared in `toolchain-versions.json` with `deploy --project <id> --only <targets> --non-interactive`, then removes the temp credential file regardless of outcome. It fails before contacting Firebase if the canonical `firebase.json` + `.firebaserc` project mapping is missing or inconsistent.
 
 ## Safety
 

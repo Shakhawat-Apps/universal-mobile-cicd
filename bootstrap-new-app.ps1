@@ -9,7 +9,7 @@
 
 .DESCRIPTION
   This script does NOT reimplement the platform. It only automates the
-  onboarding steps documented in docs/onboarding.md:
+  onboarding steps documented in docs/app-onboarding.md:
     1. private repo create-or-verify
     2. Flutter app detection (pubspec.yaml, Android applicationId, iOS
        bundle id, canonical Firebase project mapping)
@@ -50,7 +50,7 @@
 
 .PARAMETER CentralRepo / CentralRef
   The platform repo/ref the generated caller workflow points at. Default:
-  Shakhawat-Apps/universal-mobile-cicd @ v1.
+  Shakhawat-Apps/universal-mobile-cicd @ v1.5.0 (immutable release tag).
 
 .PARAMETER CreateRepo / ProvisionSecrets / ConnectCICD
   Bool switches to skip a mutation phase. All default to $true. The legacy
@@ -87,7 +87,7 @@ param(
 
     [string]$CentralRepo = "Shakhawat-Apps/universal-mobile-cicd",
 
-    [string]$CentralRef = "v1",
+    [string]$CentralRef = "v1.5.0",
 
     [bool]$CreateRepo = $true,
     [bool]$ProvisionSecrets = $true,
@@ -117,6 +117,7 @@ function Write-Skip($msg)   { Write-Host "  [skip]    $msg" -ForegroundColor Dar
 $Report = [ordered]@{
     app_name              = $AppName
     repo                  = $RepoFull
+    overall_status        = "IN_PROGRESS"
     dry_run               = [bool]$DryRun
     repo_action           = $null
     repo_visibility       = $null
@@ -143,6 +144,7 @@ $Report = [ordered]@{
 function Fail($msg) {
     Write-ErrLine $msg
     $Report.errors += $msg
+    $Report.overall_status = "FAILED"
     Write-Host ""
     Write-Host "STOPPED — see error above. No further phases ran." -ForegroundColor Red
     $Report | ConvertTo-Json -Depth 6 | Write-Host
@@ -578,7 +580,7 @@ if ($hasCicdYml) {
 
 app_name: $quotedAppName
 working_directory: "."
-flutter_version: "stable"
+flutter_version: "3.44.6"
 
 $(if ($androidAppId) { "android_application_id: $androidAppId" } else { "# android_application_id is omitted because Android is not enabled" })
 $(if ($iosBundleId) { "ios_bundle_id: $iosBundleId" } else { "# ios_bundle_id is omitted because iOS is not enabled" })
@@ -639,7 +641,7 @@ if ($hasCallerWorkflow) {
     $templatePath = Join-Path $PlatformRoot "templates\ci-cd.yml"
     $quotedDefaultBranch = $defaultBranch | ConvertTo-Json -Compress
     $callerContent = (Get-Content $templatePath -Raw) `
-        -replace [regex]::Escape("uses: Shakhawat-Apps/universal-mobile-cicd/.github/workflows/mobile-pipeline.yml@v1"), $expectedUses `
+        -replace [regex]::Escape("uses: Shakhawat-Apps/universal-mobile-cicd/.github/workflows/mobile-pipeline.yml@v1.5.0"), $expectedUses `
         -replace '(?m)^\s*branches:\s*\[main\]\s*$', "    branches: [$quotedDefaultBranch]"
     if ($DryRun) {
         Write-Plan "write .github/workflows/ci-cd.yml (from templates/ci-cd.yml, pinned to $CentralRepo@$CentralRef)"
@@ -726,12 +728,14 @@ $androidFiles = [ordered]@{
 }
 $androidPresentCount = @($androidFiles.Values | Where-Object { Test-Path -LiteralPath $_ }).Count
 if ($androidPresentCount -gt 0 -and $androidPresentCount -lt $androidFiles.Count) {
+    $Report.provider_matrix['android_signing'] = 'FAILED'
     Fail "Android signing credentials are incomplete in $appCredDir. All four canonical files are required together; no secrets were uploaded."
 }
 if ($androidPresentCount -eq $androidFiles.Count) {
     $androidValidation = Test-AndroidSigningCredentialSet $androidFiles.keystore $androidFiles.store_password $androidFiles.alias $androidFiles.key_password
     if (-not $androidValidation.Valid) {
         $Report.secrets_invalid += @('ANDROID_KEYSTORE_BASE64','ANDROID_KEYSTORE_PASSWORD','ANDROID_KEY_ALIAS','ANDROID_KEY_PASSWORD')
+        $Report.provider_matrix['android_signing'] = 'FAILED'
         Fail "Android signing credentials failed cryptographic validation: $($androidValidation.Reason). No secrets were uploaded."
     }
     $androidSigningLocallyVerified = $true
@@ -791,6 +795,13 @@ foreach ($c in $SecretCatalog) {
 }
 
 if ($Report.secrets_invalid.Count -gt 0) {
+    foreach ($invalidSecret in $Report.secrets_invalid) {
+        $invalidEntry = $SecretCatalog | Where-Object { $_.Secret -eq $invalidSecret } | Select-Object -First 1
+        if ($invalidEntry) {
+            $providerKey = if ($invalidEntry.Provider -eq 'android') { 'android_signing' } else { $invalidEntry.Provider }
+            $Report.provider_matrix[$providerKey] = 'FAILED'
+        }
+    }
     Fail "Invalid local credential file(s) were found for: $($Report.secrets_invalid -join ', '). No secrets were uploaded."
 }
 
@@ -992,5 +1003,6 @@ if ($TriggerValidation -and -not $DryRun) {
 # Final report
 # ---------------------------------------------------------------------
 Write-Section "Final report (JSON)"
+$Report.overall_status = "SUCCESS"
 $Report | ConvertTo-Json -Depth 6
 exit 0

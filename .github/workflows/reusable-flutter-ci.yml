@@ -1,12 +1,8 @@
 name: Reusable / Flutter CI
 
-# NOTE ON INTERNAL REFERENCES: GitHub Actions does not allow `uses:` to be
-# templated with an expression, so this workflow's own calls to composite
-# actions in this same repo are pinned to the `v1` moving tag rather than
-# whatever ref the *consumer* pinned their top-level `uses:` to. This is a
-# platform limitation, not an oversight — see docs/versioning.md. The
-# public contract (these `on.workflow_call.inputs`/`secrets`) is what's
-# covered by semver; internal implementation is free to improve within v1.
+# Internal calls are pinned to the same immutable release tag as the consumer
+# template. This keeps the complete call graph reproducible; see
+# docs/versioning.md for the controlled release/upgrade procedure.
 
 on:
   workflow_call:
@@ -16,7 +12,7 @@ on:
         default: "."
       flutter_version:
         type: string
-        default: stable
+        default: "3.44.6"
       flutter_analyze_fatal_warnings:
         type: boolean
         default: false
@@ -36,16 +32,16 @@ permissions:
 jobs:
   analyze:
     name: Analyze, format, unit/widget tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: ${{ inputs.working_directory }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Flutter
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/setup-flutter@v1
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/setup-flutter@v1.5.0
         with:
           flutter_version: ${{ inputs.flutter_version }}
           working_directory: ${{ inputs.working_directory }}
@@ -89,17 +85,17 @@ jobs:
 
   integration_test:
     name: Integration tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: inputs.run_integration_tests == true
     defaults:
       run:
         working-directory: ${{ inputs.working_directory }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Flutter
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/setup-flutter@v1
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/setup-flutter@v1.5.0
         with:
           flutter_version: ${{ inputs.flutter_version }}
           working_directory: ${{ inputs.working_directory }}
@@ -112,7 +108,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Run integration tests
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 34
           working-directory: ${{ inputs.working_directory }}
