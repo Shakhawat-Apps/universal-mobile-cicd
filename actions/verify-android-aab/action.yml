@@ -1,0 +1,41 @@
+name: Verify Android AAB Signer
+description: Verify AAB JAR integrity and require the intended non-debug signing certificate.
+
+inputs:
+  aab_path:
+    required: true
+  expected_certificate_sha256:
+    required: true
+  debug_certificate_sha256:
+    required: true
+  report_path:
+    required: true
+
+outputs:
+  verified:
+    value: ${{ steps.verify.outputs.verified }}
+  signer_certificate_sha256:
+    value: ${{ steps.verify.outputs.signer_certificate_sha256 }}
+  report_path:
+    value: ${{ inputs.report_path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Verify AAB signature and signer certificate
+      id: verify
+      shell: bash
+      env:
+        AAB_PATH: ${{ inputs.aab_path }}
+        EXPECTED_CERTIFICATE_SHA256: ${{ inputs.expected_certificate_sha256 }}
+        DEBUG_CERTIFICATE_SHA256: ${{ inputs.debug_certificate_sha256 }}
+        REPORT_PATH: ${{ inputs.report_path }}
+      run: |
+        set -euo pipefail
+        python "$GITHUB_ACTION_PATH/../../scripts/verify_aab_signer.py" \
+          "$AAB_PATH" \
+          --expected-sha256 "$EXPECTED_CERTIFICATE_SHA256" \
+          --debug-sha256 "$DEBUG_CERTIFICATE_SHA256" \
+          --report "$REPORT_PATH"
+        echo "verified=true" >> "$GITHUB_OUTPUT"
+        echo "signer_certificate_sha256=${EXPECTED_CERTIFICATE_SHA256}" >> "$GITHUB_OUTPUT"

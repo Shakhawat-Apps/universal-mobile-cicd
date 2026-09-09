@@ -130,6 +130,7 @@ $Report = [ordered]@{
     secrets_skipped_present = @()
     secrets_missing       = @()
     secrets_invalid       = @()
+    android_signing_certificate_sha256 = $null
     schema_validation     = $null
     caller_validation     = $null
     git_action            = $null
@@ -320,6 +321,50 @@ function Test-CredentialFormat($path, $kind, $requiredKeys) {
             return @{ Present = $true; Valid = $true; Reason = "$($content.Length) characters" }
         }
         default { return @{ Present = $true; Valid = $true; Reason = "$bytes bytes" } }
+    }
+}
+
+function Test-AndroidSigningCredentialSet($keystorePath, $storePasswordPath, $aliasPath, $keyPasswordPath) {
+    foreach ($commandName in @('keytool', 'jar', 'jarsigner')) {
+        if (-not (Get-Command $commandName -ErrorAction SilentlyContinue)) {
+            return @{ Valid = $false; Reason = "$commandName is required to validate Android signing credentials" }
+        }
+    }
+
+    $storePassword = (Get-Content -LiteralPath $storePasswordPath -Raw).Trim()
+    $keyAlias = (Get-Content -LiteralPath $aliasPath -Raw).Trim()
+    $keyPassword = (Get-Content -LiteralPath $keyPasswordPath -Raw).Trim()
+    if ([string]::IsNullOrWhiteSpace($storePassword) -or [string]::IsNullOrWhiteSpace($keyAlias) -or [string]::IsNullOrWhiteSpace($keyPassword)) {
+        return @{ Valid = $false; Reason = 'one or more Android signing text credentials are empty' }
+    }
+
+    $payload = New-TemporaryFile
+    $probeJar = "$($payload.FullName).jar"
+    try {
+        $env:BOOTSTRAP_ANDROID_STORE_PASSWORD = $storePassword
+        $env:BOOTSTRAP_ANDROID_KEY_PASSWORD = $keyPassword
+        Set-Content -LiteralPath $payload.FullName -Value 'android signing validation' -NoNewline
+        jar --create --file $probeJar -C $payload.DirectoryName $payload.Name 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { return @{ Valid = $false; Reason = 'could not create an in-memory signing probe' } }
+        jarsigner -keystore $keystorePath -storepass:env BOOTSTRAP_ANDROID_STORE_PASSWORD -keypass:env BOOTSTRAP_ANDROID_KEY_PASSWORD $probeJar $keyAlias 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { return @{ Valid = $false; Reason = 'keystore, alias, store password, or key password cannot produce a signature' } }
+        $verifyOutput = jarsigner -verify $probeJar 2>&1
+        if ($LASTEXITCODE -ne 0 -or ($verifyOutput | Out-String) -notmatch '(?i)jar verified') {
+            return @{ Valid = $false; Reason = 'the supplied key cannot produce a verifiable signature' }
+        }
+        $keytoolOutput = keytool -list -v -keystore $keystorePath -alias $keyAlias -storepass:env BOOTSTRAP_ANDROID_STORE_PASSWORD 2>&1
+        if ($LASTEXITCODE -ne 0) { return @{ Valid = $false; Reason = 'keytool could not read the requested private-key entry' } }
+        $fingerprintMatch = [regex]::Match(($keytoolOutput | Out-String), '(?im)^\s*SHA256:\s*((?:[0-9A-F]{2}:){31}[0-9A-F]{2})\s*$')
+        if (-not $fingerprintMatch.Success) { return @{ Valid = $false; Reason = 'could not derive the signing certificate SHA-256 fingerprint' } }
+        if (($keytoolOutput | Out-String) -match '(?im)^\s*Owner:.*\bCN=Android Debug(?:,|$)') {
+            return @{ Valid = $false; Reason = 'the certificate identifies itself as an Android Debug certificate' }
+        }
+        return @{ Valid = $true; Fingerprint = $fingerprintMatch.Groups[1].Value; Reason = 'keystore and private-key credentials cryptographically verified' }
+    } finally {
+        Remove-Item Env:BOOTSTRAP_ANDROID_STORE_PASSWORD -ErrorAction SilentlyContinue
+        Remove-Item Env:BOOTSTRAP_ANDROID_KEY_PASSWORD -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $payload.FullName -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $probeJar -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -672,6 +717,27 @@ $stagedButUnavailableSecrets = @()
 $credentialsToUpload = @()
 $appCredDir = Join-Path $CredentialStorePath $AppSlug
 $sharedCredDir = Join-Path $CredentialStorePath "shared"
+$androidSigningLocallyVerified = $false
+$androidFiles = [ordered]@{
+    keystore = Join-Path $appCredDir 'android-keystore.jks'
+    store_password = Join-Path $appCredDir 'android-keystore-password.txt'
+    alias = Join-Path $appCredDir 'android-key-alias.txt'
+    key_password = Join-Path $appCredDir 'android-key-password.txt'
+}
+$androidPresentCount = @($androidFiles.Values | Where-Object { Test-Path -LiteralPath $_ }).Count
+if ($androidPresentCount -gt 0 -and $androidPresentCount -lt $androidFiles.Count) {
+    Fail "Android signing credentials are incomplete in $appCredDir. All four canonical files are required together; no secrets were uploaded."
+}
+if ($androidPresentCount -eq $androidFiles.Count) {
+    $androidValidation = Test-AndroidSigningCredentialSet $androidFiles.keystore $androidFiles.store_password $androidFiles.alias $androidFiles.key_password
+    if (-not $androidValidation.Valid) {
+        $Report.secrets_invalid += @('ANDROID_KEYSTORE_BASE64','ANDROID_KEYSTORE_PASSWORD','ANDROID_KEY_ALIAS','ANDROID_KEY_PASSWORD')
+        Fail "Android signing credentials failed cryptographic validation: $($androidValidation.Reason). No secrets were uploaded."
+    }
+    $androidSigningLocallyVerified = $true
+    $Report.android_signing_certificate_sha256 = $androidValidation.Fingerprint
+    Write-Ok "Android keystore, alias, and passwords cryptographically verified (certificate SHA-256: $($androidValidation.Fingerprint))"
+}
 
 foreach ($c in $SecretCatalog) {
     $dir = if ($c.Scope -eq "app") { $appCredDir } else { $sharedCredDir }
@@ -774,7 +840,13 @@ function Get-ProviderStatus($providerSecrets, $altSecrets, $enabled) {
 $androidEnabled = $enabledPlatforms -contains "android"
 $iosEnabled = $enabledPlatforms -contains "ios"
 $matrix = [ordered]@{
-    "android_signing" = Get-ProviderStatus @("ANDROID_KEYSTORE_BASE64","ANDROID_KEYSTORE_PASSWORD","ANDROID_KEY_ALIAS","ANDROID_KEY_PASSWORD") @() $androidEnabled
+    "android_signing" = if (-not $androidEnabled) {
+        'DISABLED'
+    } elseif ((@('ANDROID_KEYSTORE_BASE64','ANDROID_KEYSTORE_PASSWORD','ANDROID_KEY_ALIAS','ANDROID_KEY_PASSWORD') | Where-Object { $effectiveSecrets -notcontains $_ }).Count -eq 0) {
+        if ($androidSigningLocallyVerified) { 'READY' } else { 'BLOCKED' }
+    } else {
+        Get-ProviderStatus @("ANDROID_KEYSTORE_BASE64","ANDROID_KEYSTORE_PASSWORD","ANDROID_KEY_ALIAS","ANDROID_KEY_PASSWORD") @() $true
+    }
     "google_play"     = Get-ProviderStatus @("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON") @("GOOGLE_PLAY_WIF_PROVIDER","GOOGLE_PLAY_WIF_SERVICE_ACCOUNT") ($enabledStores -contains 'google_play')
     "apple"           = Get-ProviderStatus @("ASC_KEY_ID","ASC_ISSUER_ID","ASC_KEY_CONTENT_BASE64","IOS_DISTRIBUTION_CERTIFICATE_BASE64","IOS_DISTRIBUTION_CERTIFICATE_PASSWORD","IOS_PROVISIONING_PROFILE_BASE64") @() (($enabledStores -contains 'app_store') -or $iosCodesign)
     "firebase"        = Get-ProviderStatus @("FIREBASE_SERVICE_ACCOUNT_JSON") @() $firebaseEnabled

@@ -28,7 +28,12 @@ By default this platform runs `flutter analyze --no-fatal-warnings --no-fatal-in
 
 ## Android build fails with a debug-signed AAB when Google Play is enabled
 
-This is intentional, not a bug: `require_release_signing: true` is set automatically whenever `google_play` is in `enabled_stores`, so a missing/incomplete keystore secret fails the build rather than silently shipping (or worse, trying to upload) a debug-signed AAB. Configure the four `ANDROID_KEYSTORE_*` secrets — see [android-signing.md](android-signing.md).
+Every `build_mode: release` Android build now requires the four
+`ANDROID_KEYSTORE_*` credentials and cryptographically verifies the produced
+AAB before upload. A Google Play-capable build additionally refuses any
+non-release `build_mode`. Configure the four canonical secrets and make sure
+the app's release build type uses its release signing config rather than
+`signingConfigs.debug`; see [android-signing.md](android-signing.md).
 
 ## iOS build fails with "requires codesigning... but ... are not fully configured"
 

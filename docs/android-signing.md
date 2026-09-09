@@ -2,7 +2,7 @@
 
 ## How it works
 
-The platform expects your app's `android/app/build.gradle.kts` (or `.gradle`) to follow the standard Flutter convention: read `android/key.properties` if it exists, define a `release` signing config from it, and fall back to debug signing only when the file is absent (this is what `flutter create` scaffolds, and what QuranSphere already has — see `android/app/build.gradle.kts`):
+The platform expects your app's `android/app/build.gradle.kts` (or `.gradle`) to read `android/key.properties` when present and assign that signing config to the `release` build type. A release build must never assign `signingConfigs.debug` or fall back to it:
 
 ```kotlin
 val keystoreProperties = Properties()
@@ -19,14 +19,28 @@ signingConfigs {
 }
 buildTypes {
     release {
-        signingConfig = if (hasReleaseKeystore) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+        signingConfig = signingConfigs.findByName("release")
     }
 }
 ```
 
-If your app doesn't have this yet, `flutter create` generates it by default in recent Flutter versions — check `android/app/build.gradle.kts`.
+Current `flutter create` scaffolding may explicitly use `signingConfigs.debug` for
+the release build. Replace that wiring before onboarding. The CI workflow now
+cryptographically detects this condition and fails before uploading the AAB,
+even if all four secret names exist.
 
-At build time, the `android-signing` composite action decodes `ANDROID_KEYSTORE_BASE64` and writes `android/upload-keystore.jks` + `android/key.properties` before `flutter build` runs. Both files are deleted at the end of the job regardless of outcome.
+At build time, the `android-signing` composite action decodes
+`ANDROID_KEYSTORE_BASE64`, proves the alias/store password/key password can
+produce a valid signature, records the public certificate SHA-256 fingerprint,
+and writes `android/upload-keystore.jks` plus `android/key.properties` before
+`flutter build` runs. Both files are deleted at the end of the job regardless
+of outcome.
+
+After the AAB is built, CI uses `jarsigner` to verify its JAR signature and
+`keytool` to extract its signer certificate. The job succeeds and uploads the
+artifact only when that fingerprint exactly matches the supplied release key
+and differs from the runner's Android debug certificate. The artifact also
+contains `android-signing-verification.txt` with these non-secret fingerprints.
 
 ## One-time setup
 
@@ -44,8 +58,14 @@ At build time, the `android-signing` composite action decodes `ANDROID_KEYSTORE_
 
 ## Debug vs. release signing in CI
 
-- `build-only`/`ci-only` builds: signing is attempted if the secrets are present, but **not required** — if they're absent, `flutter build` still runs and Gradle falls back to debug signing, matching what happens for any local `flutter build` without a `key.properties`.
-- `google_play` deployment: signing is **required**. `reusable-android.yml` is called with `require_release_signing: true` whenever Google Play deployment is enabled, so a missing/incomplete keystore secret fails the job outright rather than shipping a debug-signed AAB to Play.
+- Every `build_mode: release` Android build requires all four credentials to be
+  complete and cryptographically valid, including ordinary `build-only` runs.
+- Missing, malformed, wrong-password, wrong-alias, debug-certificate, unsigned,
+  or wrong-signer input fails the job non-zero before artifact upload.
+- A deployable Android artifact additionally requires `build_mode: release`.
+- Bootstrap reports Android signing `READY` only when all four repository secret
+  names exist and the complete local credential set passes a real signing probe.
+  Secret-name presence without local cryptographic validation is `BLOCKED`.
 
 ## APK vs. AAB
 

@@ -33,10 +33,9 @@ on:
         default: 14
       require_release_signing:
         description: >
-          When true, the job fails if ANDROID_KEYSTORE_BASE64 is not
-          configured, instead of silently producing a debug-signed build.
-          Set true for production release builds, false for CI-only
-          validation builds.
+          Additional guard for callers that will deploy the artifact. Every
+          build_mode=release build requires cryptographically valid release
+          signing regardless of this input.
         type: boolean
         default: false
     secrets:
@@ -55,6 +54,10 @@ on:
         value: ${{ jobs.build.outputs.apk_artifact_name }}
       signed:
         value: ${{ jobs.build.outputs.signed }}
+      signer_certificate_sha256:
+        value: ${{ jobs.build.outputs.signer_certificate_sha256 }}
+      debug_certificate_sha256:
+        value: ${{ jobs.build.outputs.debug_certificate_sha256 }}
 
 permissions:
   contents: read
@@ -69,7 +72,9 @@ jobs:
     outputs:
       aab_artifact_name: ${{ steps.aab_name.outputs.artifact_name }}
       apk_artifact_name: ${{ steps.apk_name.outputs.artifact_name }}
-      signed: ${{ steps.signing.outputs.signing_restored }}
+      signed: ${{ steps.verify_aab.outputs.verified || 'false' }}
+      signer_certificate_sha256: ${{ steps.verify_aab.outputs.signer_certificate_sha256 }}
+      debug_certificate_sha256: ${{ steps.debug_certificate.outputs.certificate_sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -111,12 +116,54 @@ jobs:
           key_password: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
       - name: Enforce release signing requirement
-        if: inputs.require_release_signing == true && steps.signing.outputs.signing_restored != 'true'
+        if: (inputs.build_mode == 'release' || inputs.require_release_signing == true) && steps.signing.outputs.signing_restored != 'true'
         shell: bash
         run: |
-          echo "::error::This Android build requires production release signing (require_release_signing=true), but ANDROID_KEYSTORE_BASE64/ANDROID_KEYSTORE_PASSWORD/ANDROID_KEY_ALIAS/ANDROID_KEY_PASSWORD are not fully configured."
+          echo "::error::This Android build requires genuine release signing, but ANDROID_KEYSTORE_BASE64/ANDROID_KEYSTORE_PASSWORD/ANDROID_KEY_ALIAS/ANDROID_KEY_PASSWORD are not complete and cryptographically valid."
           echo "::error::Configure them under Settings -> Secrets and variables -> Actions, or the relevant Environment's secrets. See docs/android-signing.md."
           exit 1
+
+      - name: Enforce release build mode for deployable artifacts
+        if: inputs.require_release_signing == true && inputs.build_mode != 'release'
+        shell: bash
+        run: |
+          echo "::error::A deployable Android artifact requires build_mode=release; refusing to build a debug/profile AAB for deployment."
+          exit 1
+
+      - name: Capture Android debug certificate
+        if: inputs.build_mode == 'release'
+        id: debug_certificate
+        shell: bash
+        env:
+          RELEASE_CERTIFICATE_SHA256: ${{ steps.signing.outputs.certificate_sha256 }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          debug_keystore="${HOME}/.android/debug.keystore"
+          mkdir -p "$(dirname "$debug_keystore")"
+          if [ ! -f "$debug_keystore" ]; then
+            keytool -genkeypair -noprompt \
+              -keystore "$debug_keystore" -storetype JKS \
+              -storepass android -keypass android -alias androiddebugkey \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -keyalg RSA -keysize 2048 -validity 10000 >/dev/null 2>&1
+          fi
+          debug_sha256=$(
+            keytool -exportcert -keystore "$debug_keystore" \
+              -storepass android -alias androiddebugkey 2>/dev/null |
+            openssl x509 -inform der -noout -fingerprint -sha256 |
+            sed -E 's/^sha256 Fingerprint=//I'
+          )
+          if ! [[ "$debug_sha256" =~ ^([0-9A-F]{2}:){31}[0-9A-F]{2}$ ]]; then
+            echo "::error::Could not derive the Android debug certificate fingerprint."
+            exit 1
+          fi
+          if [ "$debug_sha256" = "$RELEASE_CERTIFICATE_SHA256" ]; then
+            echo "::error::The supplied Android signing certificate is the runner's Android debug certificate."
+            exit 1
+          fi
+          echo "Android debug certificate SHA-256: ${debug_sha256}"
+          echo "certificate_sha256=${debug_sha256}" >> "$GITHUB_OUTPUT"
 
       - name: Resolve version
         id: version
@@ -202,6 +249,16 @@ jobs:
           ls -lh "$aab"
           echo "path=$aab" >> "$GITHUB_OUTPUT"
 
+      - name: Cryptographically verify release AAB signer
+        if: inputs.build_mode == 'release'
+        id: verify_aab
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/verify-android-aab@v1
+        with:
+          aab_path: ${{ inputs.working_directory }}/${{ steps.aab_path.outputs.path }}
+          expected_certificate_sha256: ${{ steps.signing.outputs.certificate_sha256 }}
+          debug_certificate_sha256: ${{ steps.debug_certificate.outputs.certificate_sha256 }}
+          report_path: ${{ inputs.working_directory }}/build/app/outputs/bundle/android-signing-verification.txt
+
       - name: Resolve AAB artifact name
         id: aab_name
         uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1
@@ -231,7 +288,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.aab_name.outputs.artifact_name }}
-          path: ${{ inputs.working_directory }}/${{ steps.aab_path.outputs.path }}
+          path: |
+            ${{ inputs.working_directory }}/${{ steps.aab_path.outputs.path }}
+            ${{ steps.verify_aab.outputs.report_path }}
           if-no-files-found: error
           retention-days: ${{ inputs.artifact_retention_days }}
 

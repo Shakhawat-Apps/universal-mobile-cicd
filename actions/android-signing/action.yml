@@ -28,8 +28,11 @@ inputs:
 
 outputs:
   signing_restored:
-    description: "'true' if a release keystore was written, 'false' otherwise"
+    description: "'true' only if the keystore, alias, store password, and key password were cryptographically validated"
     value: ${{ steps.restore.outputs.signing_restored }}
+  certificate_sha256:
+    description: SHA-256 fingerprint of the validated signing certificate (public metadata)
+    value: ${{ steps.restore.outputs.certificate_sha256 }}
 
 runs:
   using: composite
@@ -45,6 +48,7 @@ runs:
         KEY_PASSWORD: ${{ inputs.key_password }}
       run: |
         set -euo pipefail
+        export LC_ALL=C
         if [ -z "${KEYSTORE_BASE64}" ]; then
           echo "No ANDROID_KEYSTORE_BASE64 secret provided — skipping release signing setup."
           echo "signing_restored=false" >> "$GITHUB_OUTPUT"
@@ -56,14 +60,66 @@ runs:
         fi
 
         mkdir -p android
-        echo "${KEYSTORE_BASE64}" | base64 --decode > android/upload-keystore.jks
+        if ! echo "${KEYSTORE_BASE64}" | base64 --decode > android/upload-keystore.jks; then
+          rm -f android/upload-keystore.jks
+          echo "::error::ANDROID_KEYSTORE_BASE64 is not valid base64."
+          exit 1
+        fi
 
+        probe_dir=$(mktemp -d)
+        trap 'rm -rf "$probe_dir"' EXIT
+        printf 'release signing validation\n' > "$probe_dir/payload.txt"
+        (cd "$probe_dir" && jar --create --file probe.jar payload.txt)
+        if ! jarsigner \
+          -keystore android/upload-keystore.jks \
+          -storepass:env KEYSTORE_PASSWORD \
+          -keypass:env KEY_PASSWORD \
+          "$probe_dir/probe.jar" "$KEY_ALIAS" >/dev/null 2>&1; then
+          rm -f android/upload-keystore.jks
+          echo "::error::Android signing credentials are invalid: the keystore, alias, store password, or key password could not sign a verification payload."
+          exit 1
+        fi
+        if ! jarsigner -verify "$probe_dir/probe.jar" 2>/dev/null | grep -q 'jar verified'; then
+          rm -f android/upload-keystore.jks
+          echo "::error::The supplied Android key could not produce a verifiable signature."
+          exit 1
+        fi
+
+        certificate_sha256=$(
+          keytool -exportcert \
+            -keystore android/upload-keystore.jks \
+            -alias "$KEY_ALIAS" \
+            -storepass:env KEYSTORE_PASSWORD 2>/dev/null |
+          openssl x509 -inform der -noout -fingerprint -sha256 |
+          sed -E 's/^sha256 Fingerprint=//I'
+        )
+        if ! [[ "$certificate_sha256" =~ ^([0-9A-F]{2}:){31}[0-9A-F]{2}$ ]]; then
+          rm -f android/upload-keystore.jks
+          echo "::error::Could not derive a SHA-256 certificate fingerprint from the supplied Android signing key."
+          exit 1
+        fi
+        certificate_subject=$(
+          keytool -exportcert \
+            -keystore android/upload-keystore.jks \
+            -alias "$KEY_ALIAS" \
+            -storepass:env KEYSTORE_PASSWORD 2>/dev/null |
+          openssl x509 -inform der -noout -subject
+        )
+        if echo "$certificate_subject" | grep -Eqi 'CN[[:space:]]*=[[:space:]]*Android Debug([,/]|$)'; then
+          rm -f android/upload-keystore.jks
+          echo "::error::The supplied Android signing certificate identifies itself as an Android Debug certificate."
+          exit 1
+        fi
+
+        keystore_path="$(pwd)/android/upload-keystore.jks"
         cat > android/key.properties <<EOF
         storePassword=${KEYSTORE_PASSWORD}
         keyPassword=${KEY_PASSWORD}
         keyAlias=${KEY_ALIAS}
-        storeFile=upload-keystore.jks
+        storeFile=${keystore_path}
         EOF
 
-        echo "Release keystore restored to android/upload-keystore.jks"
+        echo "Release keystore and private-key credentials validated."
+        echo "Release certificate SHA-256: ${certificate_sha256}"
         echo "signing_restored=true" >> "$GITHUB_OUTPUT"
+        echo "certificate_sha256=${certificate_sha256}" >> "$GITHUB_OUTPUT"
