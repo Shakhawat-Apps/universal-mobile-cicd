@@ -42,6 +42,7 @@ jobs:
   config:
     name: Load configuration
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       app_name: ${{ steps.cfg.outputs.app_name }}
       working_directory: ${{ steps.cfg.outputs.working_directory }}

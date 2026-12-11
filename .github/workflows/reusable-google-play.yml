@@ -22,6 +22,14 @@ on:
         type: string
         default: "non-production"
     secrets:
+      PLATFORM_REPO_TOKEN:
+        description: >-
+          Token with read access to the private universal-mobile-cicd repo, used
+          only to clone this platform's scripts at run time. The default
+          GITHUB_TOKEN is scoped to the calling repository and CANNOT clone
+          another private repo (it 404s). Omit only if the platform repo is
+          publicly readable.
+        required: false
       GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:
         description: Fallback long-lived service-account key (JSON). Prefer WIF below.
         required: false
@@ -52,6 +60,7 @@ jobs:
   deploy:
     name: Deploy to Google Play (${{ inputs.release_track }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     environment: ${{ inputs.target_environment }}
     steps:
       - name: Validate auth configuration
@@ -101,12 +110,35 @@ jobs:
           echo "$KEY_JSON" > "$RUNNER_TEMP/gplay-key.json"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/gplay-key.json" >> "$GITHUB_ENV"
 
+      - name: Preflight - platform repo access
+        shell: bash
+        env:
+          PLATFORM_TOKEN_SET: ${{ secrets.PLATFORM_REPO_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$PLATFORM_TOKEN_SET" = "true" ]; then
+            echo "PLATFORM_REPO_TOKEN is set; the platform checkout will use it."
+            exit 0
+          fi
+          # No token supplied. That is only safe if the platform repo is
+          # publicly readable, which we can test unauthenticated. Anything
+          # other than a clean 200 (private repo, or an API rate limit on a
+          # shared runner IP) fails toward REQUIRING the token.
+          if curl -sf -o /dev/null --max-time 20 \
+              https://api.github.com/repos/Shakhawat-Apps/universal-mobile-cicd; then
+            echo "Platform repo is publicly readable; no token needed."
+            exit 0
+          fi
+          echo "::error::PLATFORM_REPO_TOKEN is not set and Shakhawat-Apps/universal-mobile-cicd is not publicly readable. The next step clones that PRIVATE repo, and the default GITHUB_TOKEN is scoped to this repository only - the clone fails with a 404 that misleadingly reads as 'repository not found'. Fix: add PLATFORM_REPO_TOKEN (a PAT or GitHub App token with read access to the platform repo) as a repository secret and pass it through, or make the platform repo publicly readable. See docs/CI_CD_TROUBLESHOOTING.md."
+          exit 1
+
       - name: Checkout universal-mobile-cicd scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Shakhawat-Apps/universal-mobile-cicd
           ref: v1.5.0
           path: .cicd-platform
+          token: ${{ secrets.PLATFORM_REPO_TOKEN || github.token }}
 
       - name: Install pinned Google API client
         run: >-

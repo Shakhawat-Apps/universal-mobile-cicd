@@ -33,6 +33,7 @@ jobs:
   analyze:
     name: Analyze, format, unit/widget tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: ${{ inputs.working_directory }}
@@ -86,6 +87,7 @@ jobs:
   integration_test:
     name: Integration tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     if: inputs.run_integration_tests == true
     defaults:
       run:

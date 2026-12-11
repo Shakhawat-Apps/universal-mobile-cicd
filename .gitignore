@@ -18,3 +18,6 @@ GoogleService-Info.plist
 # Local regression output.
 .pytest_cache/
 .test-results/
+
+# Local token-optimizer cache/wiki artifacts — tool state, not project source.
+.token-optimizer/

@@ -64,6 +64,7 @@ jobs:
   build:
     name: iOS — build${{ inputs.codesign && ' + archive/IPA' || ' (no-codesign)' }}
     runs-on: macos-15
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: ${{ inputs.working_directory }}

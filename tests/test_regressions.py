@@ -347,6 +347,39 @@ class StaticPolicyRegression(unittest.TestCase):
                     self.assertRegex(ref, r"^[0-9a-f]{40}$", f"floating external ref in {path}: {value}")
                     self.assertEqual(self.versions["actions"].get(owner_action), ref)
 
+    def test_platform_checkout_supplies_an_explicit_token(self) -> None:
+        # The default GITHUB_TOKEN is scoped to the CALLING repository, so it
+        # cannot clone this (private) platform repo at run time -- the clone
+        # fails with a 404 that reads as "repository not found". Every deploy
+        # workflow that pulls the platform scripts must therefore pass an
+        # explicit token and must preflight the condition with a real error
+        # message instead of letting the checkout 404.
+        offenders = []
+        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            if f"repository: {PLATFORM_REPO}" not in text:
+                continue
+            doc = yaml.safe_load(text) or {}
+            for job_name, job in (doc.get("jobs") or {}).items():
+                for step in job.get("steps") or []:
+                    with_block = step.get("with") or {}
+                    if with_block.get("repository") != PLATFORM_REPO:
+                        continue
+                    token = str(with_block.get("token", "")).strip()
+                    if not token:
+                        offenders.append(
+                            f"{path.name}:{job_name} clones {PLATFORM_REPO} with no token:"
+                        )
+                    elif "PLATFORM_REPO_TOKEN" not in token:
+                        offenders.append(
+                            f"{path.name}:{job_name} token: does not reference PLATFORM_REPO_TOKEN"
+                        )
+            if "Preflight - platform repo access" not in text:
+                offenders.append(f"{path.name} has no platform-access preflight step")
+            if "\n      PLATFORM_REPO_TOKEN:\n" not in text:
+                offenders.append(f"{path.name} does not declare the PLATFORM_REPO_TOKEN secret")
+        self.assertEqual(offenders, [], "; ".join(offenders))
+
     def test_runners_dependencies_and_firebase_cli_are_pinned(self) -> None:
         workflow_text = "\n".join(
             path.read_text(encoding="utf-8") for path in (ROOT / ".github" / "workflows").glob("*.yml")
@@ -416,6 +449,177 @@ class RuntimeConfigRegression(unittest.TestCase):
             missing = self.invoke(app, {"enabled_platforms": ["android"], "deployment_mode": "build-only"})
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("android_application_id is not set", missing.stdout + missing.stderr)
+
+
+class AppRegistryRegression(unittest.TestCase):
+    """Module B: portfolio registry.
+
+    These assert the validator CATCHES things. A config validator that only
+    ever reports "valid" is indistinguishable from one that does nothing, so
+    every rule below is proved by constructing a registry that violates it.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = import_script(ROOT / "scripts" / "app_registry.py")
+
+    def reg(self, apps: dict, defaults: dict | None = None) -> dict:
+        return {"defaults": defaults or {}, "apps": apps}
+
+    BASE = {
+        "lifecycle_state": "CONFIGURED",
+        "app_name": "a",
+        "flutter_version": "3.44.6",
+    }
+
+    def test_shipped_registry_is_valid(self) -> None:
+        registry = self.mod.load_registry(ROOT / "apps" / "registry.yml")
+        self.assertEqual(self.mod.validate(registry), [])
+
+    def test_duplicate_android_application_id_is_detected(self) -> None:
+        reg = self.reg({
+            "one": {**self.BASE, "android_application_id": "com.dup.app"},
+            "two": {**self.BASE, "android_application_id": "com.dup.app"},
+        })
+        problems = self.mod.find_duplicate_identifiers(reg)
+        self.assertTrue(problems)
+        self.assertIn("android_application_id collision", problems[0])
+
+    def test_duplicate_ios_bundle_id_is_detected(self) -> None:
+        reg = self.reg({
+            "one": {**self.BASE, "android_application_id": "com.a.one", "ios_bundle_id": "com.dup.ios"},
+            "two": {**self.BASE, "android_application_id": "com.a.two", "ios_bundle_id": "com.dup.ios"},
+        })
+        problems = self.mod.find_duplicate_identifiers(reg)
+        self.assertTrue(any("ios_bundle_id collision" in p for p in problems))
+
+    def test_environment_override_can_introduce_a_collision(self) -> None:
+        # The subtle case: both apps are distinct at the base layer, and only
+        # the staging override makes them collide. A validator that checks the
+        # base layer alone reports this registry as clean.
+        reg = self.reg({
+            "one": {**self.BASE, "android_application_id": "com.a.one"},
+            "two": {
+                **self.BASE,
+                "android_application_id": "com.a.two",
+                "environments": {"staging": {"android_application_id": "com.a.one"}},
+            },
+        })
+        self.assertEqual(
+            [p for p in self.mod.find_duplicate_identifiers(reg) if "production" in p], []
+        )
+        self.assertTrue(
+            [p for p in self.mod.find_duplicate_identifiers(reg) if "staging" in p],
+            "staging-only collision was not detected",
+        )
+
+    def test_draft_is_exempt_but_configured_is_not(self) -> None:
+        draft = self.reg({"x": {"lifecycle_state": "DRAFT"}})
+        self.assertEqual(self.mod.validate(draft), [])
+
+        configured = self.reg({"x": {"lifecycle_state": "CONFIGURED"}})
+        problems = self.mod.validate(configured)
+        for field in ("app_name", "android_application_id", "flutter_version"):
+            self.assertTrue(
+                any(field in p for p in problems), f"{field} not reported missing"
+            )
+
+    def test_ios_platform_requires_bundle_id(self) -> None:
+        reg = self.reg({
+            "x": {
+                **self.BASE,
+                "android_application_id": "com.a.x",
+                "enabled_platforms": ["android", "ios"],
+            }
+        })
+        self.assertTrue(any("ios_bundle_id" in p for p in self.mod.validate(reg)))
+
+    def test_store_specific_app_id_is_required(self) -> None:
+        for store, field in (("samsung", "samsung_app_id"),
+                             ("huawei", "huawei_app_id"),
+                             ("amazon", "amazon_app_id")):
+            reg = self.reg({
+                "x": {
+                    **self.BASE,
+                    "android_application_id": "com.a.x",
+                    "enabled_stores": [store],
+                    "build_apk": True,
+                }
+            })
+            self.assertTrue(
+                any(field in p for p in self.mod.validate(reg)),
+                f"{field} not required when {store} enabled",
+            )
+
+    def test_amazon_without_apk_build_is_rejected(self) -> None:
+        # Real defect this encodes: the Amazon adapter uploads an APK, so
+        # enabling the store on a bundle-only build yields a deploy with no
+        # artifact -- 20 minutes into a build rather than at config time.
+        reg = self.reg({
+            "x": {
+                **self.BASE,
+                "android_application_id": "com.a.x",
+                "enabled_stores": ["amazon"],
+                "amazon_app_id": "AMZN1",
+                "build_apk": False,
+            }
+        })
+        self.assertTrue(any("build_apk" in p for p in self.mod.validate(reg)))
+
+    def test_firebase_enabled_requires_project_id(self) -> None:
+        reg = self.reg({
+            "x": {**self.BASE, "android_application_id": "com.a.x", "firebase_enabled": True}
+        })
+        self.assertTrue(any("firebase_project_id" in p for p in self.mod.validate(reg)))
+
+    def test_layering_precedence_is_env_over_app_over_defaults(self) -> None:
+        reg = self.reg(
+            {
+                "x": {
+                    **self.BASE,
+                    "android_application_id": "com.a.x",
+                    "release_track": "app-level",
+                    "environments": {"staging": {"release_track": "env-level"}},
+                }
+            },
+            defaults={"release_track": "default-level", "artifact_retention_days": 7},
+        )
+        self.assertEqual(
+            self.mod.resolve_app(reg, "x", "staging")["release_track"], "env-level"
+        )
+        self.assertEqual(
+            self.mod.resolve_app(reg, "x", "production")["release_track"], "app-level"
+        )
+        # A key only the defaults layer sets still reaches the result.
+        self.assertEqual(
+            self.mod.resolve_app(reg, "x", "staging")["artifact_retention_days"], 7
+        )
+
+    def test_list_overrides_replace_rather_than_extend(self) -> None:
+        reg = self.reg(
+            {"x": {**self.BASE, "android_application_id": "com.a.x",
+                   "environments": {"staging": {"enabled_stores": ["samsung"]}}}},
+            defaults={"enabled_stores": ["google_play", "amazon"]},
+        )
+        self.assertEqual(
+            self.mod.resolve_app(reg, "x", "staging")["enabled_stores"], ["samsung"]
+        )
+
+    def test_unknown_app_and_environment_are_errors(self) -> None:
+        reg = self.reg({"x": {**self.BASE, "android_application_id": "com.a.x"}})
+        with self.assertRaises(self.mod.RegistryError):
+            self.mod.resolve_app(reg, "nope", "production")
+        with self.assertRaises(self.mod.RegistryError):
+            self.mod.resolve_app(reg, "x", "qa")
+
+    def test_unknown_lifecycle_state_is_reported(self) -> None:
+        reg = self.reg({"x": {**self.BASE, "android_application_id": "com.a.x",
+                              "lifecycle_state": "SHIPPED"}})
+        self.assertTrue(any("lifecycle_state" in p for p in self.mod.validate(reg)))
+
+    def test_malformed_registry_raises_rather_than_passing(self) -> None:
+        with self.assertRaises(self.mod.RegistryError):
+            self.mod.load_registry(ROOT / "apps" / "does-not-exist.yml")
 
 
 def import_script(path: Path):

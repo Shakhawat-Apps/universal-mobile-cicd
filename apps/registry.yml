@@ -1,0 +1,78 @@
+# Portfolio app registry -- Module B configuration engine.
+#
+# This is the single place a new app is registered. It does NOT replace an
+# app's own .github/cicd.yml, which remains the file the pipeline reads at run
+# time; it is the portfolio-level view that makes 100-200 apps tractable and
+# that catches the one class of error no per-app file can see: two apps
+# claiming the same store identifier.
+#
+# Layering, later wins:   defaults  ->  apps.<id>  ->  apps.<id>.environments.<env>
+# Lists REPLACE rather than extend, so an override's enabled_stores is exactly
+# what ships.
+#
+# Validate with:   python scripts/app_registry.py validate
+# Inspect with:    python scripts/app_registry.py resolve --app quransphere
+#
+# Never put a secret in this file. It holds identifiers and switches only;
+# credentials live in GitHub Actions secrets and are referenced by canonical
+# name, never by value.
+
+defaults:
+  flutter_version: "3.44.6"
+  working_directory: "."
+  build_mode: release
+  version_strategy: pubspec
+  deployment_mode: build-only
+  artifact_retention_days: 14
+  production_environment: production
+  testing_enabled: true
+  build_apk: false
+  firebase_enabled: false
+  enabled_platforms:
+    - android
+  enabled_stores: []
+  release_track: internal
+
+apps:
+  quransphere:
+    # Mirrors QuranSphere's committed .github/cicd.yml on branch
+    # ci/universal-mobile-cicd-migration as of 2026-12-04. If the two drift,
+    # that file wins at run time -- this one is the portfolio index.
+    lifecycle_state: BLOCKED
+    repository: Shakhawat-Apps/QuranSphere
+    app_name: quransphere
+    android_application_id: com.quransphere.quran
+    ios_bundle_id: com.quransphere.quran
+    enabled_platforms:
+      - android
+      - ios
+    enabled_stores: []
+    firebase_enabled: false
+    firebase_project_id: powerful-vertex-499711-n9
+    firebase_deploy_targets: "firestore:rules,firestore:indexes,storage"
+    blockers:
+      - "CI red: 60 of 498 committed lib/*.dart files are not dart-format clean"
+      - "PLATFORM_REPO_TOKEN unset: every deploy job would 404 cloning the platform repo"
+      - "Firebase SA holds 0 of 16 required IAM permissions"
+      - "Play SA not granted app-level permission for com.quransphere.quran"
+    environments:
+      development:
+        deployment_mode: ci-only
+      staging:
+        release_track: internal
+      production:
+        # Stays build-only until a real signed upload has been validated once.
+        deployment_mode: build-only
+
+  # Known portfolio apps, not yet configured. DRAFT is exempt from required
+  # fields by design -- registering the intent is useful before the
+  # identifiers exist, and promoting past DRAFT is what forces completeness.
+  namazsphere:
+    lifecycle_state: DRAFT
+    notes: "Existing release artifact on disk; not yet onboarded to the platform."
+
+  hadithsphere:
+    lifecycle_state: DRAFT
+
+  duasphere:
+    lifecycle_state: DRAFT

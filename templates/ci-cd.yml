@@ -53,6 +53,14 @@ on:
         required: false
         type: string
 
+# Cost control. One in-flight run per workflow+ref; a superseded run is
+# cancelled ONLY for pull_request events. Branch pushes and v* tag pushes are
+# never cancelled, because a cancelled release run can abort a store upload
+# half-way and leave a partially committed edit behind.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pipeline:
     uses: Shakhawat-Apps/universal-mobile-cicd/.github/workflows/mobile-pipeline.yml@v1.5.0
