@@ -136,7 +136,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Shakhawat-Apps/universal-mobile-cicd
-          ref: v1.5.0
+          ref: v1.6.0
           path: .cicd-platform
           token: ${{ secrets.PLATFORM_REPO_TOKEN || github.token }}
 

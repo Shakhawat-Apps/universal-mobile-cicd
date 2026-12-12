@@ -168,7 +168,11 @@ class BootstrapHarness(unittest.TestCase):
         self.assertIn('"files_generated": []', second.stdout)
         caller = generated[1].read_text(encoding="utf-8")
         self.assertIn('branches: ["master"]', caller)
-        self.assertIn(f"{PLATFORM_REPO}/.github/workflows/mobile-pipeline.yml@v1.5.0", caller)
+        # Read the expected ref from the manifest rather than hardcoding it:
+        # a hardcoded tag makes this test fail on every release bump, which
+        # says nothing about the bootstrap behaviour under test.
+        release = json.loads((ROOT / "toolchain-versions.json").read_text(encoding="utf-8"))["platform_release"]
+        self.assertIn(f"{PLATFORM_REPO}/.github/workflows/mobile-pipeline.yml@{release}", caller)
 
     def test_wrong_origin_is_rejected_before_mutation(self) -> None:
         app = self.base / "wrong-origin"

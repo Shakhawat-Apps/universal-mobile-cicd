@@ -100,7 +100,7 @@ jobs:
           df -h /
 
       - name: Setup Flutter + Java
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/setup-flutter@v1.5.0
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/setup-flutter@v1.6.0
         with:
           flutter_version: ${{ inputs.flutter_version }}
           working_directory: ${{ inputs.working_directory }}
@@ -108,7 +108,7 @@ jobs:
 
       - name: Restore Android signing
         id: signing
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/android-signing@v1.5.0
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/android-signing@v1.6.0
         with:
           working_directory: ${{ inputs.working_directory }}
           keystore_base64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -168,7 +168,7 @@ jobs:
 
       - name: Resolve version
         id: version
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/resolve-version@v1.5.0
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/resolve-version@v1.6.0
         with:
           working_directory: ${{ inputs.working_directory }}
           version_strategy: ${{ inputs.version_strategy }}
@@ -253,7 +253,7 @@ jobs:
       - name: Cryptographically verify release AAB signer
         if: inputs.build_mode == 'release'
         id: verify_aab
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/verify-android-aab@v1.5.0
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/verify-android-aab@v1.6.0
         with:
           aab_path: ${{ inputs.working_directory }}/${{ steps.aab_path.outputs.path }}
           expected_certificate_sha256: ${{ steps.signing.outputs.certificate_sha256 }}
@@ -262,7 +262,7 @@ jobs:
 
       - name: Resolve AAB artifact name
         id: aab_name
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1.5.0
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1.6.0
         with:
           app_name: ${{ inputs.app_name }}
           platform: android
@@ -275,7 +275,7 @@ jobs:
       - name: Resolve APK artifact name
         if: inputs.build_apk == true
         id: apk_name
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1.5.0
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1.6.0
         with:
           app_name: ${{ inputs.app_name }}
           platform: android

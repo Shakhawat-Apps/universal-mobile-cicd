@@ -50,7 +50,7 @@
 
 .PARAMETER CentralRepo / CentralRef
   The platform repo/ref the generated caller workflow points at. Default:
-  Shakhawat-Apps/universal-mobile-cicd @ v1.5.0 (immutable release tag).
+  Shakhawat-Apps/universal-mobile-cicd @ v1.6.0 (immutable release tag).
 
 .PARAMETER CreateRepo / ProvisionSecrets / ConnectCICD
   Bool switches to skip a mutation phase. All default to $true. The legacy
@@ -87,7 +87,7 @@ param(
 
     [string]$CentralRepo = "Shakhawat-Apps/universal-mobile-cicd",
 
-    [string]$CentralRef = "v1.5.0",
+    [string]$CentralRef = "v1.6.0",
 
     [bool]$CreateRepo = $true,
     [bool]$ProvisionSecrets = $true,
@@ -641,7 +641,7 @@ if ($hasCallerWorkflow) {
     $templatePath = Join-Path $PlatformRoot "templates\ci-cd.yml"
     $quotedDefaultBranch = $defaultBranch | ConvertTo-Json -Compress
     $callerContent = (Get-Content $templatePath -Raw) `
-        -replace [regex]::Escape("uses: Shakhawat-Apps/universal-mobile-cicd/.github/workflows/mobile-pipeline.yml@v1.5.0"), $expectedUses `
+        -replace [regex]::Escape("uses: Shakhawat-Apps/universal-mobile-cicd/.github/workflows/mobile-pipeline.yml@v1.6.0"), $expectedUses `
         -replace '(?m)^\s*branches:\s*\[main\]\s*$', "    branches: [$quotedDefaultBranch]"
     if ($DryRun) {
         Write-Plan "write .github/workflows/ci-cd.yml (from templates/ci-cd.yml, pinned to $CentralRepo@$CentralRef)"

@@ -76,7 +76,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Flutter
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/setup-flutter@v1.5.0
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/setup-flutter@v1.6.0
         with:
           flutter_version: ${{ inputs.flutter_version }}
           working_directory: ${{ inputs.working_directory }}
@@ -93,7 +93,7 @@ jobs:
       - name: Restore iOS signing
         id: signing
         if: inputs.codesign == true
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/ios-signing@v1.5.0
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/ios-signing@v1.6.0
         with:
           working_directory: ${{ inputs.working_directory }}
           p12_base64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
@@ -127,7 +127,7 @@ jobs:
 
       - name: Resolve version
         id: version
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/resolve-version@v1.5.0
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/resolve-version@v1.6.0
         with:
           working_directory: ${{ inputs.working_directory }}
           version_strategy: ${{ inputs.version_strategy }}
@@ -209,7 +209,7 @@ jobs:
       - name: Resolve IPA artifact name
         if: inputs.codesign == true
         id: ipa_name
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1.5.0
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1.6.0
         with:
           app_name: ${{ inputs.app_name }}
           platform: ios
@@ -231,7 +231,7 @@ jobs:
       - name: Resolve unsigned Runner.app artifact name
         if: inputs.codesign == false
         id: unsigned_name
-        uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1.5.0
+        uses: Shakhawat-Apps/universal-mobile-cicd/actions/artifact-naming@v1.6.0
         with:
           app_name: ${{ inputs.app_name }}
           platform: ios
