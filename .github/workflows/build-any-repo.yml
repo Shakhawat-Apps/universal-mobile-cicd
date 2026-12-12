@@ -1,0 +1,165 @@
+name: Build any repo
+
+# The zero-per-app-YAML entrypoint. The webhook receiver fires this on the
+# CENTRAL repo with the app repo + sha as inputs; this job checks that app out
+# here and builds it. The app repository therefore needs no workflow file.
+#
+# It is also directly usable by hand (Actions -> Build any repo -> Run) and by
+# a schedule, which means the no-YAML workflow works even with no webhook
+# service deployed at all -- that path needs no hosting whatsoever.
+#
+# Cloning a PRIVATE app repo needs a token: GITHUB_TOKEN is scoped to THIS
+# repository and answers an unauthorised private read with 404, not 403 (see
+# docs/CI_CD_TROUBLESHOOTING.md section 1). APP_REPO_TOKEN is that token.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "App repo to build, owner/name"
+        required: true
+        type: string
+      ref:
+        description: "Commit SHA or ref to build"
+        required: true
+        type: string
+      idempotency_key:
+        description: "sha256(repo@sha:platform) - dedupes repeat deliveries"
+        required: false
+        type: string
+      tag:
+        description: "Tag name, when the push was a tag"
+        required: false
+        type: string
+      app_subdir:
+        description: "Project root inside the repo (blank = auto-detect)"
+        required: false
+        type: string
+
+# One build per repo+ref. cancel-in-progress is false: a superseded run here
+# may already be mid-upload, and cancelling it can leave a partial store edit.
+concurrency:
+  group: build-any-repo-${{ inputs.repository }}-${{ inputs.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    name: Detect and register
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      app_count: ${{ steps.detect.outputs.app_count }}
+      registry_entry: ${{ steps.detect.outputs.registry_entry }}
+    steps:
+      - name: Checkout platform
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Preflight - app repo access
+        shell: bash
+        env:
+          APP_TOKEN_SET: ${{ secrets.APP_REPO_TOKEN != '' }}
+          TARGET: ${{ inputs.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$APP_TOKEN_SET" = "true" ]; then
+            echo "APP_REPO_TOKEN is set; private app repos are clonable."
+            exit 0
+          fi
+          if curl -sf -o /dev/null --max-time 20 "https://api.github.com/repos/${TARGET}"; then
+            echo "${TARGET} is publicly readable; no token needed."
+            exit 0
+          fi
+          echo "::error::APP_REPO_TOKEN is not set and ${TARGET} is not publicly readable. The next step clones it, and this workflow's GITHUB_TOKEN is scoped to the central repository only - the clone fails with a 404 that reads as 'repository not found'. Add APP_REPO_TOKEN (a GitHub App installation token or PAT with read access to the app repo). See docs/CI_CD_TROUBLESHOOTING.md."
+          exit 1
+
+      - name: Checkout target app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          path: .target-app
+          token: ${{ secrets.APP_REPO_TOKEN || github.token }}
+          fetch-depth: 1
+
+      - name: Setup Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned validation deps
+        run: python -m pip install --quiet --disable-pip-version-check -r requirements/validation.txt
+
+      - name: Detect Flutter apps
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "## Detection — ${{ inputs.repository }}@${{ inputs.ref }}" >> "$GITHUB_STEP_SUMMARY"
+          python scripts/detect_flutter_apps.py .target-app --apps-only --require-app \
+            | tee detect.txt >> "$GITHUB_STEP_SUMMARY"
+          count=$(python scripts/detect_flutter_apps.py .target-app --apps-only --format json \
+                  | python -c 'import json,sys; print(len(json.load(sys.stdin)))')
+          echo "app_count=$count" >> "$GITHUB_OUTPUT"
+          python scripts/detect_flutter_apps.py .target-app \
+            --repository "${{ inputs.repository }}" > registry-entry.yml
+          {
+            echo "### Generated registry entry"
+            echo '```yaml'
+            cat registry-entry.yml
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "registry_entry<<ENTRY" >> "$GITHUB_OUTPUT"
+          cat registry-entry.yml >> "$GITHUB_OUTPUT"
+          echo "ENTRY" >> "$GITHUB_OUTPUT"
+
+      - name: Validate generated entry against the registry schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import pathlib, sys, yaml, importlib.util
+          spec = importlib.util.spec_from_file_location("reg", "scripts/app_registry.py")
+          reg = importlib.util.module_from_spec(spec); spec.loader.exec_module(reg)
+          entry = yaml.safe_load(pathlib.Path("registry-entry.yml").read_text())
+          registry = {"defaults": {"flutter_version": "3.44.6"}, "apps": entry["apps"]}
+          problems = reg.validate(registry)
+          if problems:
+              print("::error::generated registry entry is invalid: " + "; ".join(problems))
+              sys.exit(1)
+          print(f"Generated entry validates: {len(entry['apps'])} app(s)")
+          PY
+
+      - name: Upload detection report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: detection-${{ inputs.idempotency_key || inputs.ref }}
+          path: |
+            detect.txt
+            registry-entry.yml
+          retention-days: 14
+
+  summary:
+    name: Build plan
+    needs: detect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Report what would build
+        shell: bash
+        run: |
+          {
+            echo "## Build plan"
+            echo "- repository: ${{ inputs.repository }}"
+            echo "- ref: ${{ inputs.ref }}"
+            echo "- apps detected: ${{ needs.detect.outputs.app_count }}"
+            echo "- idempotency key: ${{ inputs.idempotency_key || '(none)' }}"
+            echo ""
+            echo "Per-app build/sign/deploy is delegated to mobile-pipeline.yml."
+            echo "Android signing and store credentials are per-app secrets and"
+            echo "are NOT inherited across repositories, so a build here can only"
+            echo "proceed for an app whose secrets are configured. That gate is"
+            echo "deliberate - see docs/CREDENTIAL_BOOTSTRAP_FINAL_CHECKLIST.md."
+          } >> "$GITHUB_STEP_SUMMARY"

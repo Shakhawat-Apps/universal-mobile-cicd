@@ -776,6 +776,201 @@ class FlutterDetectorRegression(unittest.TestCase):
         self.assertEqual(self.reg.validate({"defaults": {}, "apps": {"part": entry}}), [])
 
 
+class WebhookReceiverRegression(unittest.TestCase):
+    """Phase 3 webhook receiver. Security boundaries are asserted by trying to
+    cross them, not by reading the code."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = import_script(ROOT / "services" / "webhook" / "receiver.py")
+
+    SECRET = "s3cr3t-for-tests-only"
+
+    def sign(self, body: bytes, secret=None) -> str:
+        import hashlib as h, hmac as m
+        return "sha256=" + m.new((secret or self.SECRET).encode(), body, h.sha256).hexdigest()
+
+    # --- signature verification -------------------------------------------
+
+    def test_valid_signature_accepted(self) -> None:
+        body = b'{"a":1}'
+        self.assertTrue(self.mod.verify_signature(self.SECRET, body, self.sign(body)))
+
+    def test_tampered_body_rejected(self) -> None:
+        sig = self.sign(b'{"a":1}')
+        self.assertFalse(self.mod.verify_signature(self.SECRET, b'{"a":2}', sig))
+
+    def test_wrong_secret_rejected(self) -> None:
+        body = b'{"a":1}'
+        self.assertFalse(
+            self.mod.verify_signature(self.SECRET, body, self.sign(body, "other-secret")))
+
+    def test_missing_malformed_and_empty_secret_all_rejected(self) -> None:
+        body = b'{"a":1}'
+        self.assertFalse(self.mod.verify_signature(self.SECRET, body, None))
+        self.assertFalse(self.mod.verify_signature(self.SECRET, body, ""))
+        # sha1 prefix must not be accepted
+        self.assertFalse(self.mod.verify_signature(self.SECRET, body, "sha1=deadbeef"))
+        # bare hex with no algorithm prefix
+        self.assertFalse(self.mod.verify_signature(self.SECRET, body, "deadbeef"))
+        # An empty configured secret must never verify: refusing to verify is
+        # not the same as verifying successfully.
+        self.assertFalse(self.mod.verify_signature("", body, self.sign(body, "")))
+
+    # --- delivery dedup ---------------------------------------------------
+
+    def test_redelivery_is_suppressed(self) -> None:
+        d = self.mod.DeliveryDedup()
+        self.assertFalse(d.seen_before("delivery-1"))
+        self.assertTrue(d.seen_before("delivery-1"))
+        self.assertFalse(d.seen_before("delivery-2"))
+
+    def test_dedup_expires_and_is_bounded(self) -> None:
+        now = [1000.0]
+        d = self.mod.DeliveryDedup(ttl=10, max_entries=3, clock=lambda: now[0])
+        self.assertFalse(d.seen_before("a"))
+        now[0] += 100           # past the ttl
+        self.assertFalse(d.seen_before("a"), "expired id should be treated as new")
+        for i in range(10):
+            d.seen_before(f"k{i}")
+        self.assertLessEqual(len(d), 3, "dedup cache must stay bounded")
+
+    def test_empty_delivery_id_is_never_deduped(self) -> None:
+        d = self.mod.DeliveryDedup()
+        self.assertFalse(d.seen_before(""))
+        self.assertFalse(d.seen_before(""))
+
+    # --- idempotency ------------------------------------------------------
+
+    def test_idempotency_key_is_stable_and_discriminating(self) -> None:
+        k = self.mod.idempotency_key
+        self.assertEqual(k("o/r", "abc"), k("o/r", "abc"))
+        self.assertNotEqual(k("o/r", "abc"), k("o/r", "def"))
+        self.assertNotEqual(k("o/r", "abc"), k("o/other", "abc"))
+        self.assertNotEqual(k("o/r", "abc", "android"), k("o/r", "abc", "ios"))
+
+    # --- push parsing -----------------------------------------------------
+
+    def push(self, **over):
+        p = {"ref": "refs/heads/main", "after": "a" * 40, "deleted": False,
+             "commits": [{"id": "a" * 40}],
+             "repository": {"full_name": "o/r", "id": 5, "default_branch": "main",
+                            "private": True},
+             "installation": {"id": 99}}
+        p.update(over)
+        return p
+
+    def test_push_is_parsed(self) -> None:
+        job = self.mod.parse_push(self.push())
+        self.assertEqual(job["repository"], "o/r")
+        self.assertEqual(job["branch"], "main")
+        self.assertIsNone(job["tag"])
+        self.assertEqual(job["installation_id"], 99)
+        self.assertTrue(job["idempotency_key"])
+
+    def test_deletions_and_empty_pushes_do_not_build(self) -> None:
+        self.assertIsNone(self.mod.parse_push(self.push(deleted=True)))
+        self.assertIsNone(self.mod.parse_push(self.push(after="0" * 40)))
+        self.assertIsNone(self.mod.parse_push(self.push(commits=[])))
+        self.assertIsNone(self.mod.parse_push(self.push(repository={})))
+
+    def test_forced_push_with_no_commits_still_builds(self) -> None:
+        self.assertIsNotNone(self.mod.parse_push(self.push(commits=[], forced=True)))
+
+    def test_tag_push_is_recognised(self) -> None:
+        job = self.mod.parse_push(self.push(ref="refs/tags/v1.2.3"))
+        self.assertEqual(job["tag"], "v1.2.3")
+        self.assertIsNone(job["branch"])
+
+    # --- branch gating ----------------------------------------------------
+
+    def test_only_default_branch_and_tags_build_by_default(self) -> None:
+        s = self.mod.should_build
+        self.assertTrue(s(self.mod.parse_push(self.push()), []))
+        scratch = self.mod.parse_push(self.push(ref="refs/heads/wip/experiment"))
+        self.assertFalse(s(scratch, []), "a scratch branch must not consume a runner")
+        self.assertTrue(s(self.mod.parse_push(self.push(ref="refs/tags/v1")), []))
+
+    def test_allowlist_overrides_default_branch(self) -> None:
+        s = self.mod.should_build
+        job = self.mod.parse_push(self.push(ref="refs/heads/release"))
+        self.assertFalse(s(job, []))
+        self.assertTrue(s(job, ["release"]))
+        self.assertFalse(s(self.mod.parse_push(self.push()), ["release"]))
+
+    # --- secret redaction -------------------------------------------------
+
+    def test_token_shapes_are_redacted(self) -> None:
+        r = self.mod._redact
+        for probe in ("ghp_" + "A" * 36, "ghs_" + "B" * 36,
+                      "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxIn0.c2lnbmF0dXJlAAAA"):
+            self.assertNotIn(probe, r(f"token={probe} trailing"))
+            self.assertIn("[REDACTED]", r(f"token={probe} trailing"))
+        dash, kind = "-" * 5, " ".join(["RSA", "PRIVATE", "KEY"])
+        pem = f"{dash}BEGIN {kind}{dash}\nKEYBODY\n{dash}END {kind}{dash}"
+        self.assertNotIn("KEYBODY", r(pem))
+        self.assertIn("[REDACTED]", r(pem))
+
+    # --- configuration health --------------------------------------------
+
+    def test_health_reports_missing_configuration(self) -> None:
+        cfg = self.mod.Config(env={})
+        self.assertIn("WEBHOOK_SECRET", cfg.missing())
+        self.assertIn("CENTRAL_REPO", cfg.missing())
+        ok = self.mod.Config(env={"WEBHOOK_SECRET": "x", "CENTRAL_REPO": "o/r",
+                                  "GITHUB_APP_ID": "1",
+                                  "GITHUB_APP_PRIVATE_KEY_PATH": "/k.pem"})
+        self.assertEqual(ok.missing(), [])
+
+    def test_dry_run_does_not_require_app_credentials(self) -> None:
+        cfg = self.mod.Config(env={"WEBHOOK_SECRET": "x", "CENTRAL_REPO": "o/r",
+                                   "DRY_RUN": "true"})
+        self.assertEqual(cfg.missing(), [])
+        self.assertTrue(cfg.dry_run)
+
+    # --- dispatch ---------------------------------------------------------
+
+    def test_dry_run_dispatch_sends_no_request(self) -> None:
+        calls = []
+        cfg = self.mod.Config(env={"WEBHOOK_SECRET": "x", "CENTRAL_REPO": "o/r",
+                                   "DRY_RUN": "1"})
+        d = self.mod.Dispatcher(cfg, auth=None,
+                                opener=lambda *a, **k: calls.append(a) or None)
+        res = d.dispatch(self.mod.parse_push(self.push()))
+        self.assertEqual(res["status"], "dry_run")
+        self.assertEqual(calls, [], "DRY_RUN must not touch the network")
+
+    def test_dispatch_payload_carries_repo_ref_and_idempotency_key(self) -> None:
+        captured = {}
+
+        class FakeResp:
+            status = 204
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def opener(req, timeout=None):
+            captured["url"] = req.full_url
+            captured["body"] = json.loads(req.data)
+            return FakeResp()
+
+        cfg = self.mod.Config(env={"WEBHOOK_SECRET": "x", "CENTRAL_REPO": "own/central",
+                                   "GITHUB_APP_ID": "1",
+                                   "GITHUB_APP_PRIVATE_KEY_PATH": "/k.pem"})
+
+        class FakeAuth:
+            def installation_token(self, _iid): return "ghs_" + "T" * 36
+
+        job = self.mod.parse_push(self.push())
+        res = self.mod.Dispatcher(cfg, auth=FakeAuth(), opener=opener).dispatch(job)
+        self.assertEqual(res["status"], "dispatched")
+        self.assertIn("own/central", captured["url"])
+        self.assertIn("build-any-repo.yml", captured["url"])
+        self.assertEqual(captured["body"]["inputs"]["repository"], "o/r")
+        self.assertEqual(captured["body"]["inputs"]["ref"], job["sha"])
+        self.assertEqual(captured["body"]["inputs"]["idempotency_key"],
+                         job["idempotency_key"])
+
+
 def import_script(path: Path):
     spec = importlib.util.spec_from_file_location(path.stem + secrets.token_hex(4), path)
     module = importlib.util.module_from_spec(spec)

@@ -21,3 +21,6 @@ GoogleService-Info.plist
 
 # Local token-optimizer cache/wiki artifacts — tool state, not project source.
 .token-optimizer/
+
+# Local environment file. Only .env.example is tracked.
+.env
