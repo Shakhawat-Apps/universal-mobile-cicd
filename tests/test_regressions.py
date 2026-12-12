@@ -971,6 +971,272 @@ class WebhookReceiverRegression(unittest.TestCase):
                          job["idempotency_key"])
 
 
+class JobStoreRegression(unittest.TestCase):
+    """Phase A orchestrator. A controllable clock drives every time-dependent
+    path, so backoff, lease expiry and recovery are asserted deterministically
+    rather than by sleeping."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = import_script(ROOT / "services" / "orchestrator" / "jobstore.py")
+
+    def setUp(self) -> None:
+        self.now = [1_000_000.0]
+        self.store = self.mod.JobStore(":memory:", clock=lambda: self.now[0])
+
+    def tearDown(self) -> None:
+        self.store.close()
+
+    def tick(self, seconds: float) -> None:
+        self.now[0] += seconds
+
+    def add(self, key="k1", app="alpha", platform="all", priority=100,
+            max_attempts=3, sha="a" * 40, delivery=None):
+        return self.store.enqueue(
+            idempotency_key=key, app_id=app, repository=f"o/{app}", sha=sha,
+            platform=platform, priority=priority, max_attempts=max_attempts,
+            delivery_id=delivery)
+
+    # --- schema -----------------------------------------------------------
+
+    def test_migrations_apply_and_are_idempotent(self) -> None:
+        self.assertEqual(self.store.schema_version, self.mod.SCHEMA_VERSION)
+        path = Path(tempfile.mkdtemp(prefix="js-")) / "sub" / "jobs.db"
+        s1 = self.mod.JobStore(path); v1 = s1.schema_version; s1.close()
+        s2 = self.mod.JobStore(path)  # reopening must not re-run migrations
+        self.assertEqual(s2.schema_version, v1)
+        s2.close()
+        shutil.rmtree(path.parent.parent, ignore_errors=True)
+
+    # --- idempotency ------------------------------------------------------
+
+    def test_duplicate_idempotency_key_returns_same_job(self) -> None:
+        jid1, created1 = self.add(key="dup")
+        jid2, created2 = self.add(key="dup")
+        self.assertTrue(created1)
+        self.assertFalse(created2, "second enqueue must not create a job")
+        self.assertEqual(jid1, jid2)
+        self.assertEqual(self.store.stats()["total"], 1)
+
+    def test_redelivered_webhook_does_not_create_a_second_job(self) -> None:
+        self.add(key="sha-1", delivery="delivery-A")
+        self.assertTrue(self.store.delivery_seen("delivery-A"))
+        self.add(key="sha-1", delivery="delivery-A")
+        self.assertEqual(self.store.stats()["total"], 1)
+
+    def test_enqueue_requires_idempotency_key(self) -> None:
+        with self.assertRaises(self.mod.JobStoreError):
+            self.store.enqueue(idempotency_key="", app_id="a",
+                               repository="o/a", sha="x")
+
+    # --- claiming ---------------------------------------------------------
+
+    def test_claim_respects_priority_then_age(self) -> None:
+        self.add(key="low", priority=200)
+        self.tick(1)
+        self.add(key="high", priority=10)
+        self.tick(1)
+        self.add(key="high2", priority=10)
+        first = self.store.claim("w1")
+        second = self.store.claim("w2")
+        self.assertEqual(first["idempotency_key"], "high")
+        self.assertEqual(second["idempotency_key"], "high2")
+
+    def test_claim_increments_attempts_and_sets_lease(self) -> None:
+        jid, _ = self.add()
+        job = self.store.claim("w1", lease_seconds=60)
+        self.assertEqual(job["state"], self.mod.STATE_RUNNING)
+        self.assertEqual(job["attempts"], 1)
+        self.assertEqual(job["lease_owner"], "w1")
+        self.assertAlmostEqual(job["lease_expires_at"], self.now[0] + 60, places=3)
+
+    def test_a_claimed_job_is_not_handed_to_a_second_worker(self) -> None:
+        self.add()
+        self.assertIsNotNone(self.store.claim("w1"))
+        self.assertIsNone(self.store.claim("w2"), "job was leased twice")
+
+    def test_empty_queue_returns_none(self) -> None:
+        self.assertIsNone(self.store.claim("w1"))
+
+    def test_platform_filter_keeps_ios_work_off_a_linux_worker(self) -> None:
+        self.add(key="ios-job", platform="ios")
+        self.assertIsNone(
+            self.store.claim("linux-1", platforms=("android", "all")),
+            "a Linux worker must never be handed an iOS job")
+        got = self.store.claim("mac-1", platforms=("ios",))
+        self.assertEqual(got["platform"], "ios")
+
+    def test_per_app_concurrency_cap_does_not_starve_other_apps(self) -> None:
+        self.add(key="a1", app="alpha"); self.add(key="a2", app="alpha")
+        self.add(key="b1", app="beta")
+        self.assertEqual(self.store.claim("w1", max_per_app=1)["app_id"], "alpha")
+        # alpha is at capacity, so the next claim must skip to beta rather
+        # than returning nothing.
+        self.assertEqual(self.store.claim("w2", max_per_app=1)["app_id"], "beta")
+
+    def test_backoff_delay_is_not_yet_claimable(self) -> None:
+        jid, _ = self.add(max_attempts=5)
+        self.store.claim("w1")
+        res = self.store.fail(jid, "w1", category="infrastructure", base_backoff=30)
+        self.assertEqual(res["retry_in"], 30)
+        self.assertIsNone(self.store.claim("w2"), "retry claimed before its delay")
+        self.tick(31)
+        self.assertIsNotNone(self.store.claim("w2"))
+
+    # --- heartbeat --------------------------------------------------------
+
+    def test_only_the_lease_holder_can_heartbeat(self) -> None:
+        jid, _ = self.add()
+        self.store.claim("w1", lease_seconds=60)
+        self.assertTrue(self.store.heartbeat(jid, "w1", 120))
+        self.assertFalse(self.store.heartbeat(jid, "impostor", 120))
+
+    # --- completion -------------------------------------------------------
+
+    def test_succeed_requires_the_lease_holder(self) -> None:
+        jid, _ = self.add()
+        self.store.claim("w1")
+        self.assertFalse(self.store.succeed(jid, "w2"))
+        self.assertTrue(self.store.succeed(jid, "w1"))
+        self.assertEqual(self.store.get(jid)["state"], self.mod.STATE_SUCCEEDED)
+
+    def test_recoverable_failure_requeues_with_growing_backoff(self) -> None:
+        jid, _ = self.add(max_attempts=4)
+        delays = []
+        for _ in range(3):
+            self.store.claim("w1")
+            r = self.store.fail(jid, "w1", category="dependency", base_backoff=10)
+            if r.get("retry_in"):
+                delays.append(r["retry_in"])
+            self.tick(r.get("retry_in", 0) + 1)
+        self.assertEqual(delays, [10, 20, 40], "backoff must grow exponentially")
+
+    def test_unrecoverable_failure_is_never_retried(self) -> None:
+        for category in ("configuration", "application", "signing",
+                         "credential", "store_rejected", "unknown"):
+            store = self.mod.JobStore(":memory:", clock=lambda: self.now[0])
+            jid, _ = store.enqueue(idempotency_key="k", app_id="a",
+                                   repository="o/a", sha="s", max_attempts=99)
+            store.claim("w1")
+            res = store.fail(jid, "w1", category=category)
+            self.assertEqual(res["state"], self.mod.STATE_DEAD_LETTER,
+                             f"{category} must not be retried")
+            self.assertEqual(res["reason"], "unrecoverable")
+            store.close()
+
+    def test_recoverable_failure_dead_letters_once_attempts_exhausted(self) -> None:
+        jid, _ = self.add(max_attempts=2)
+        self.store.claim("w1")
+        r1 = self.store.fail(jid, "w1", category="timeout", base_backoff=1)
+        self.assertEqual(r1["state"], self.mod.STATE_QUEUED)
+        self.tick(5)
+        self.store.claim("w1")
+        r2 = self.store.fail(jid, "w1", category="timeout")
+        self.assertEqual(r2["state"], self.mod.STATE_DEAD_LETTER)
+        self.assertEqual(r2["reason"], "attempts_exhausted")
+
+    def test_unknown_category_fails_closed(self) -> None:
+        jid, _ = self.add(max_attempts=9)
+        self.store.claim("w1")
+        res = self.store.fail(jid, "w1", category="not-a-real-category")
+        self.assertEqual(res["state"], self.mod.STATE_DEAD_LETTER)
+        self.assertEqual(self.store.get(jid)["failure_category"], "unknown")
+
+    def test_fail_from_a_non_holder_is_rejected(self) -> None:
+        jid, _ = self.add()
+        self.store.claim("w1")
+        self.assertFalse(self.store.fail(jid, "w2", category="timeout")["accepted"])
+
+    # --- crashed worker recovery -----------------------------------------
+
+    def test_expired_lease_returns_the_job_to_the_queue(self) -> None:
+        jid, _ = self.add(max_attempts=3)
+        self.store.claim("crashed-worker", lease_seconds=60)
+        self.assertEqual(self.store.recover_expired_leases(), [],
+                         "a live lease must not be recovered")
+        self.tick(61)
+        self.assertEqual(self.store.recover_expired_leases(), [jid])
+        self.assertEqual(self.store.get(jid)["state"], self.mod.STATE_QUEUED)
+        self.assertIsNotNone(self.store.claim("healthy-worker"))
+
+    def test_crash_loop_cannot_run_forever(self) -> None:
+        # Each claim increments attempts, so repeated crashes terminate.
+        jid, _ = self.add(max_attempts=2)
+        for _ in range(5):
+            if self.store.claim("w"):
+                self.tick(10_000)
+                self.store.recover_expired_leases()
+        self.assertEqual(self.store.get(jid)["state"], self.mod.STATE_DEAD_LETTER)
+        self.assertLessEqual(self.store.get(jid)["attempts"], 2)
+
+    # --- cancel / replay --------------------------------------------------
+
+    def test_cancel_works_before_terminal_and_not_after(self) -> None:
+        jid, _ = self.add()
+        self.assertTrue(self.store.cancel(jid))
+        self.assertEqual(self.store.get(jid)["state"], self.mod.STATE_CANCELLED)
+        self.assertFalse(self.store.cancel(jid), "terminal state must not re-cancel")
+
+    def test_dead_letter_replay_is_idempotent_and_keeps_attempt_history(self) -> None:
+        jid, _ = self.add(max_attempts=1)
+        self.store.claim("w1")
+        self.store.fail(jid, "w1", category="infrastructure")
+        self.assertEqual(self.store.get(jid)["state"], self.mod.STATE_DEAD_LETTER)
+        self.assertTrue(self.store.replay_dead_letter(jid))
+        job = self.store.get(jid)
+        self.assertEqual(job["state"], self.mod.STATE_QUEUED)
+        self.assertEqual(job["attempts"], 1, "attempt history must be preserved")
+        # Already re-queued, so a second replay is a no-op rather than a
+        # second grant of attempts.
+        self.assertFalse(self.store.replay_dead_letter(jid))
+
+    # --- reads ------------------------------------------------------------
+
+    def test_stats_and_listing_reflect_real_state(self) -> None:
+        j1, _ = self.add(key="s1", app="alpha")
+        self.add(key="s2", app="beta")
+        self.store.claim("w1")
+        self.assertEqual(self.store.stats()["total"], 2)
+        self.assertEqual(self.store.stats()[self.mod.STATE_RUNNING], 1)
+        self.assertEqual(len(self.store.list_jobs(state=self.mod.STATE_QUEUED)), 1)
+        self.assertEqual(len(self.store.list_jobs(app_id="alpha")), 1)
+        with self.assertRaises(self.mod.JobStoreError):
+            self.store.list_jobs(state="bogus")
+
+    def test_history_records_the_lifecycle(self) -> None:
+        jid, _ = self.add(max_attempts=2)
+        self.store.claim("w1")
+        self.store.fail(jid, "w1", category="infrastructure", base_backoff=1)
+        self.tick(5)
+        self.store.claim("w1")
+        self.store.succeed(jid, "w1")
+        kinds = [e["kind"] for e in self.store.history(jid)]
+        self.assertEqual(kinds, ["enqueued", "claimed", "retry_scheduled",
+                                 "claimed", "succeeded"])
+
+    def test_backoff_is_capped_and_rejects_bad_input(self) -> None:
+        b = self.mod.backoff_seconds
+        self.assertEqual(b(1, 30), 30)
+        self.assertEqual(b(2, 30), 60)
+        self.assertLessEqual(b(50, 30), self.mod.MAX_BACKOFF_SECONDS)
+        with self.assertRaises(self.mod.JobStoreError):
+            b(0)
+
+    def test_survives_process_restart(self) -> None:
+        d = Path(tempfile.mkdtemp(prefix="js-")); path = d / "jobs.db"
+        s1 = self.mod.JobStore(path, clock=lambda: self.now[0])
+        jid, _ = s1.enqueue(idempotency_key="persist", app_id="a",
+                            repository="o/a", sha="s")
+        s1.claim("w1", lease_seconds=5)
+        s1.close()
+        s2 = self.mod.JobStore(path, clock=lambda: self.now[0])
+        self.assertEqual(s2.get(jid)["state"], self.mod.STATE_RUNNING)
+        self.tick(10)
+        self.assertEqual(s2.recover_expired_leases(), [jid])
+        s2.close()
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def import_script(path: Path):
     spec = importlib.util.spec_from_file_location(path.stem + secrets.token_hex(4), path)
     module = importlib.util.module_from_spec(spec)
