@@ -34,6 +34,7 @@ import logging
 import os
 import pathlib
 import sqlite3
+import threading
 import time
 import uuid
 from typing import Any, Iterable, Iterator, Sequence
@@ -152,8 +153,16 @@ class JobStore:
         self._path = str(path)
         if self._path != ":memory:":
             pathlib.Path(self._path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self._path, timeout=30, isolation_level=None)
+        # check_same_thread=False plus _lock: the worker heartbeats a lease from a
+        # background thread while the build runs on the main one. Without this,
+        # every heartbeat raises "SQLite objects created in a thread can only be
+        # used in that same thread", the lease is never renewed, and any build
+        # outliving its lease gets recovered and silently built twice. The lock
+        # serialises access, which is what makes sharing the handle safe.
+        self._conn = sqlite3.connect(self._path, timeout=30, isolation_level=None,
+                                     check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._lock = threading.RLock()
         # WAL lets a reader (the dashboard) run while a writer commits.
         if self._path != ":memory:":
             with contextlib.suppress(sqlite3.DatabaseError):
@@ -182,14 +191,15 @@ class JobStore:
 
     @contextlib.contextmanager
     def _tx(self) -> Iterator[None]:
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield
-        except Exception:
-            self._conn.execute("ROLLBACK")
-            raise
-        else:
-            self._conn.execute("COMMIT")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
 
     def close(self) -> None:
         self._conn.close()
@@ -441,7 +451,8 @@ class JobStore:
     # ----------------------------------------------------------- reads / API
 
     def get(self, job_id: str) -> dict[str, Any] | None:
-        row = self._conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if row is None:
             return None
         job = dict(row)

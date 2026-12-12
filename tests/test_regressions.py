@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -1237,11 +1239,371 @@ class JobStoreRegression(unittest.TestCase):
         shutil.rmtree(d, ignore_errors=True)
 
 
+class WorkerAndArtifactRegression(unittest.TestCase):
+    """Phases D + E, and the end-to-end lifecycle across all four modules.
+
+    Builds are driven by real subprocesses invoking this interpreter, so the
+    worker's execute/classify/store path is exercised for real without needing
+    a Flutter SDK.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        base = ROOT / "services" / "orchestrator"
+        cls.js = import_script(base / "jobstore.py")
+        cls.art = import_script(base / "artifacts.py")
+        cls.wk = import_script(base / "worker.py")
+        cls.detect = import_script(ROOT / "scripts" / "detect_flutter_apps.py")
+        cls.reg = import_script(ROOT / "scripts" / "app_registry.py")
+        cls.rx = import_script(ROOT / "services" / "webhook" / "receiver.py")
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="wk-"))
+        self.now = [1_000_000.0]
+        self.store = self.js.JobStore(":memory:", clock=lambda: self.now[0])
+        self.artifacts = self.art.ArtifactStore(
+            self.art.LocalArtifactBackend(self.tmp / "blobs"),
+            self.tmp / "index", clock=lambda: self.now[0])
+
+    def tearDown(self) -> None:
+        self.store.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def enqueue(self, key="j1", app="alpha", platform="all", max_attempts=3):
+        return self.store.enqueue(idempotency_key=key, app_id=app,
+                                  repository=f"o/{app}", sha="a" * 40,
+                                  platform=platform, max_attempts=max_attempts)[0]
+
+    def worker(self, factory, **kw):
+        return self.wk.Worker(self.store, worker_id="w1",
+                              capabilities=["android", "all"],
+                              artifact_store=self.artifacts,
+                              build_command_factory=factory,
+                              workspace_root=self.tmp / "ws",
+                              heartbeat_interval=0.05, **kw)
+
+    # ---- failure classification -----------------------------------------
+
+    def test_classification_maps_real_tool_output(self) -> None:
+        c = self.wk.classify_failure
+        cases = {
+            "signing": "Keystore file not found for signing config",
+            "credential": "403 Forbidden: PERMISSION_DENIED on androidpublisher",
+            "rate_limit": "You have exceeded a secondary rate limit: 429 Too Many Requests",
+            "dependency": "Because app depends on foo ^2.0.0, version solving failed",
+            "infrastructure": "fatal: Connection reset by peer",
+            "configuration": "No pubspec.yaml found in the target directory",
+            "application": "00:12 +40 -3: Some tests failed.",
+        }
+        for expected, text in cases.items():
+            self.assertEqual(c(text), expected, f"{text!r} -> expected {expected}")
+
+    def test_signing_beats_generic_build_noise(self) -> None:
+        # A keystore failure arrives wrapped in Gradle error text. If the
+        # generic "error:" application pattern won, a signing problem would be
+        # misreported as an app defect and never surfaced as a credential gap.
+        text = ("FAILURE: Build failed with an exception.\n"
+                "error: Execution failed for task ':app:validateSigningRelease'.\n"
+                "Keystore file not found for signing config 'release'.")
+        self.assertEqual(self.wk.classify_failure(text), "signing")
+
+    def test_unmatched_output_fails_closed_as_unknown(self) -> None:
+        self.assertEqual(self.wk.classify_failure("something nobody predicted"), "unknown")
+        # and the store must refuse to retry it
+        self.assertFalse(self.js.FAILURE_CATEGORIES["unknown"])
+
+    def test_timeout_exit_code_is_recognised(self) -> None:
+        self.assertEqual(self.wk.classify_failure("", 124), "timeout")
+
+    # ---- capability detection -------------------------------------------
+
+    def test_linux_never_advertises_ios(self) -> None:
+        caps = self.wk.detect_capabilities(
+            system="Linux", which=lambda n: "/usr/bin/" + n, env={})
+        self.assertIn("android", caps)
+        self.assertNotIn("ios", caps, "Linux must never claim it can build iOS")
+
+    def test_macos_with_xcode_advertises_ios(self) -> None:
+        caps = self.wk.detect_capabilities(
+            system="Darwin", which=lambda n: "/usr/bin/" + n, env={})
+        self.assertIn("ios", caps)
+
+    def test_host_without_flutter_advertises_nothing(self) -> None:
+        self.assertEqual(
+            self.wk.detect_capabilities(system="Linux", which=lambda n: None, env={}), [])
+
+    def test_worker_without_capabilities_refuses_to_claim(self) -> None:
+        self.enqueue()
+        w = self.wk.Worker(self.store, worker_id="empty", capabilities=[],
+                           build_command_factory=lambda j, p: ["true"])
+        self.assertIsNone(w.claim_one())
+        self.assertEqual(self.store.stats()[self.js.STATE_QUEUED], 1)
+
+    def test_ios_job_is_left_for_a_mac_worker(self) -> None:
+        self.enqueue(key="ios1", platform="ios")
+        linux = self.worker(lambda j, p: ["true"])
+        self.assertIsNone(linux.claim_one())
+        mac = self.wk.Worker(self.store, worker_id="mac1", capabilities=["ios"],
+                             build_command_factory=lambda j, p: ["true"])
+        self.assertIsNotNone(mac.claim_one())
+
+    # ---- artifact store --------------------------------------------------
+
+    def test_store_records_checksum_and_verifies(self) -> None:
+        src = self.tmp / "app-release.aab"
+        src.write_bytes(b"BUNDLE" * 500)
+        ref = self.artifacts.store(app_id="alpha", sha="s1", job_id="j1", source=src)
+        self.assertEqual(ref.size_bytes, 3000)
+        self.assertTrue(ref.is_release)
+        self.assertTrue(self.artifacts.verify(ref.key))
+
+    def test_corrupted_blob_fails_verification(self) -> None:
+        src = self.tmp / "x.aab"; src.write_bytes(b"ORIGINAL")
+        ref = self.artifacts.store(app_id="a", sha="s", job_id="j", source=src)
+        blob = self.tmp / "blobs" / ref.key
+        blob.write_bytes(b"TAMPERED")
+        self.assertFalse(self.artifacts.verify(ref.key),
+                         "checksum must detect modified bytes")
+
+    def test_key_traversal_is_rejected(self) -> None:
+        for bad in ({"app_id": "../etc"}, {"sha": "a/b"}, {"job_id": ".."}):
+            kw = {"app_id": "a", "sha": "s", "job_id": "j", "filename": "f.txt"}
+            kw.update(bad)
+            with self.assertRaises(self.art.ArtifactError):
+                self.art.ArtifactStore.make_key(**kw)
+
+    def test_prune_never_deletes_the_latest_release(self) -> None:
+        old_log = self.tmp / "old.log"; old_log.write_text("x")
+        rel1 = self.tmp / "v1.aab"; rel1.write_bytes(b"1")
+        self.artifacts.store(app_id="a", sha="s1", job_id="j1", source=old_log)
+        self.artifacts.store(app_id="a", sha="s1", job_id="j1", source=rel1)
+        self.now[0] += 10_000
+        rel2 = self.tmp / "v2.aab"; rel2.write_bytes(b"2")
+        newest = self.artifacts.store(app_id="a", sha="s2", job_id="j2", source=rel2)
+        removed = self.artifacts.prune(max_age_seconds=100)
+        self.assertNotIn(newest.key, removed, "latest release must survive pruning")
+        self.assertTrue(any(k.endswith("old.log") for k in removed))
+        self.assertTrue(self.artifacts.verify(newest.key))
+
+    def test_s3_backend_refuses_to_pretend(self) -> None:
+        # A storage backend that accepts writes and keeps nothing would make
+        # every "artifact stored" claim downstream a lie.
+        with self.assertRaises(self.art.ArtifactError):
+            self.art.S3ArtifactBackend("bucket", client=None)
+
+    # ---- worker execution ------------------------------------------------
+
+    def test_successful_build_succeeds_and_stores_artifacts(self) -> None:
+        jid = self.enqueue()
+
+        def factory(job, ws):
+            (ws / "out").mkdir(exist_ok=True)
+            return [sys.executable, "-c",
+                    "import pathlib;pathlib.Path('out/app-release.aab').write_bytes(b'AAB'*10);print('BUILD OK')"]
+
+        out = self.worker(factory).run_once()
+        self.assertEqual(out["state"], "succeeded")
+        self.assertEqual(self.store.get(jid)["state"], self.js.STATE_SUCCEEDED)
+        keys = out["artifacts"]
+        self.assertTrue(any(k.endswith("app-release.aab") for k in keys), keys)
+        self.assertTrue(any(k.endswith("build.log") for k in keys), keys)
+
+    def test_failed_build_is_classified_and_log_is_still_kept(self) -> None:
+        jid = self.enqueue(max_attempts=3)
+        factory = lambda j, ws: [sys.executable, "-c",
+            "import sys;print('Keystore file not found for signing config');sys.exit(1)"]
+        out = self.worker(factory).run_once()
+        self.assertEqual(out["category"], "signing")
+        # signing is unrecoverable -> straight to dead_letter, no retry
+        self.assertEqual(self.store.get(jid)["state"], self.js.STATE_DEAD_LETTER)
+        self.assertTrue(any(k.endswith("build.log") for k in out["artifacts"]),
+                        "a failing build's log must be preserved")
+
+    def test_transient_failure_schedules_a_retry(self) -> None:
+        jid = self.enqueue(max_attempts=3)
+        factory = lambda j, ws: [sys.executable, "-c",
+            "import sys;print('fatal: Connection reset by peer');sys.exit(1)"]
+        out = self.worker(factory).run_once()
+        self.assertEqual(out["category"], "infrastructure")
+        self.assertEqual(self.store.get(jid)["state"], self.js.STATE_QUEUED)
+        self.assertGreater(out["retry_in"], 0)
+
+    def test_worker_with_no_builder_never_reports_success(self) -> None:
+        jid = self.enqueue()
+        w = self.wk.Worker(self.store, worker_id="w1", capabilities=["all"],
+                           build_command_factory=None,
+                           workspace_root=self.tmp / "ws")
+        out = w.process(w.claim_one())
+        self.assertEqual(out["category"], "configuration")
+        self.assertNotEqual(self.store.get(jid)["state"], self.js.STATE_SUCCEEDED)
+
+    def test_missing_command_is_not_a_silent_success(self) -> None:
+        jid = self.enqueue()
+        out = self.worker(lambda j, ws: ["definitely-not-a-real-binary-xyz"]).run_once()
+        self.assertNotEqual(out["state"], "succeeded")
+        self.assertNotEqual(self.store.get(jid)["state"], self.js.STATE_SUCCEEDED)
+
+    def test_build_timeout_is_classified_as_timeout(self) -> None:
+        self.enqueue(max_attempts=3)
+        w = self.worker(lambda j, ws: [sys.executable, "-c", "import time;time.sleep(30)"],
+                        build_timeout=1)
+        out = w.run_once()
+        self.assertEqual(out["category"], "timeout")
+
+    def test_workspace_is_cleaned_up_after_each_job(self) -> None:
+        jid = self.enqueue()
+        self.worker(lambda j, ws: [sys.executable, "-c", "print(1)"]).run_once()
+        self.assertFalse((self.tmp / "ws" / jid).exists(),
+                         "workspace must not leak between jobs")
+
+    def test_empty_queue_returns_none(self) -> None:
+        self.assertIsNone(self.worker(lambda j, ws: ["true"]).run_once())
+
+    def test_heartbeat_actually_extends_the_lease_from_its_thread(self) -> None:
+        # Asserting only that a heartbeat wrapper was CALLED is a false
+        # positive: sqlite handles are thread-bound, so the call can raise
+        # inside the background thread and the lease never moves. Assert the
+        # stored lease_expires_at genuinely increased.
+        jid = self.enqueue()
+        w = self.worker(lambda j, ws: [sys.executable, "-c", "import time;time.sleep(0.5)"],
+                        lease_seconds=900)
+        job = w.claim_one()
+        before = self.store.get(jid)["lease_expires_at"]
+        self.now[0] += 120  # advance the clock so a renewal is observable
+        with self.wk.Heartbeat(self.store, jid, w.worker_id,
+                               interval=0.05, lease_seconds=900) as hb:
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if self.store.get(jid)["lease_expires_at"] > before:
+                    break
+                time.sleep(0.05)
+        after = self.store.get(jid)["lease_expires_at"]
+        self.assertGreater(after, before,
+                           "heartbeat thread failed to renew the lease")
+        self.assertGreater(hb.beats, 0)
+
+    def test_jobstore_is_usable_from_another_thread(self) -> None:
+        jid = self.enqueue()
+        self.store.claim("w1", lease_seconds=60)
+        errors = []
+
+        def worker_thread():
+            try:
+                self.assertTrue(self.store.heartbeat(jid, "w1", 300))
+            except Exception as exc:
+                errors.append(exc)
+
+        th = threading.Thread(target=worker_thread)
+        th.start(); th.join(timeout=5)
+        self.assertEqual(errors, [], f"cross-thread store access failed: {errors}")
+
+    # ---- end-to-end lifecycle -------------------------------------------
+
+    def test_full_lifecycle_push_to_artifact_without_per_app_yaml(self) -> None:
+        """Webhook payload -> detection -> registry -> job -> worker -> artifact.
+
+        The fixture repo deliberately contains no .github/workflows at all.
+        """
+        repo = self.tmp / "sample_app"
+        (repo / "lib").mkdir(parents=True)
+        (repo / "pubspec.yaml").write_text(
+            "name: sample_app\nversion: 2.1.0+7\n"
+            "environment:\n  sdk: '>=3.0.0 <4.0.0'\n"
+            "dependencies:\n  flutter:\n    sdk: flutter\n", encoding="utf-8")
+        (repo / "lib" / "main.dart").write_text("void main() {}\n", encoding="utf-8")
+        gradle = repo / "android" / "app"; gradle.mkdir(parents=True)
+        (gradle / "build.gradle").write_text(
+            'android {\n    applicationId "com.sample.app"\n}\n', encoding="utf-8")
+        self.assertFalse((repo / ".github").exists(), "fixture must have no per-app YAML")
+
+        # 1-5: detection
+        apps = [r for r in self.detect.detect(repo) if r["kind"] == "app"]
+        self.assertEqual(len(apps), 1)
+        self.assertEqual(apps[0]["android_application_id"], "com.sample.app")
+        self.assertEqual(apps[0]["version_name"], "2.1.0")
+        self.assertEqual(apps[0]["build_number"], "7")
+
+        # 6: registration, validated by the real registry validator
+        entry = self.detect.to_registry_entry(apps[0], "o/sample_app")
+        self.assertEqual(self.reg.validate(
+            {"defaults": {"flutter_version": "3.44.6"}, "apps": {"sample_app": entry}}), [])
+
+        # 2-3: webhook payload parsed and signed
+        payload = {"ref": "refs/heads/main", "after": "c" * 40, "deleted": False,
+                   "commits": [{"id": "c" * 40}],
+                   "repository": {"full_name": "o/sample_app", "id": 42,
+                                  "default_branch": "main", "private": True},
+                   "installation": {"id": 9}}
+        pushed = self.rx.parse_push(payload)
+        self.assertTrue(self.rx.should_build(pushed, []))
+
+        # 7: job created, keyed on the receiver's own idempotency key
+        jid, created = self.store.enqueue(
+            idempotency_key=pushed["idempotency_key"], app_id="sample_app",
+            repository=pushed["repository"], sha=pushed["sha"],
+            delivery_id="delivery-E2E")
+        self.assertTrue(created)
+
+        # duplicate delivery must not create a second job
+        _, created_again = self.store.enqueue(
+            idempotency_key=pushed["idempotency_key"], app_id="sample_app",
+            repository=pushed["repository"], sha=pushed["sha"],
+            delivery_id="delivery-E2E")
+        self.assertFalse(created_again)
+        self.assertEqual(self.store.stats()["total"], 1)
+
+        # 8-13: worker builds, artifacts stored, metadata saved
+        def factory(job, ws):
+            return [sys.executable, "-c",
+                    "import pathlib;pathlib.Path('app-release.aab').write_bytes(b'Z'*64);"
+                    "print('Built app-release.aab')"]
+
+        out = self.worker(factory).run_once()
+        self.assertEqual(out["state"], "succeeded")
+
+        # 14-15: dashboard reads and history
+        self.assertEqual(self.store.stats()[self.js.STATE_SUCCEEDED], 1)
+        kinds = [e["kind"] for e in self.store.history(jid)]
+        self.assertEqual(kinds, ["enqueued", "claimed", "succeeded"])
+        refs = self.artifacts.list_for_job(jid)
+        self.assertTrue(any(r.is_release for r in refs))
+        for ref in refs:
+            self.assertTrue(self.artifacts.verify(ref.key))
+
+    def test_one_app_failing_does_not_block_another(self) -> None:
+        self.enqueue(key="bad", app="broken")
+        self.enqueue(key="good", app="healthy")
+
+        def factory(job, ws):
+            if job["app_id"] == "broken":
+                return [sys.executable, "-c",
+                        "import sys;print('No pubspec.yaml found');sys.exit(1)"]
+            return [sys.executable, "-c", "print('ok')"]
+
+        w = self.worker(factory)
+        results = {}
+        for _ in range(2):
+            out = w.run_once()
+            if out:
+                results[out["job_id"]] = out["state"]
+        self.assertEqual(sorted(results.values()), ["dead_letter", "succeeded"])
+
+
 def import_script(path: Path):
-    spec = importlib.util.spec_from_file_location(path.stem + secrets.token_hex(4), path)
+    name = path.stem + secrets.token_hex(4)
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
-    spec.loader.exec_module(module)
+    # The module MUST be registered before exec_module. @dataclass resolves
+    # annotations via sys.modules[cls.__module__].__dict__, so a module loaded
+    # from a spec but never registered makes any dataclass in it raise
+    # AttributeError: 'NoneType' object has no attribute '__dict__'.
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(name, None)
+        raise
     return module
 
 
