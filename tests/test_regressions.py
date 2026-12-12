@@ -626,6 +626,156 @@ class AppRegistryRegression(unittest.TestCase):
             self.mod.load_registry(ROOT / "apps" / "does-not-exist.yml")
 
 
+class FlutterDetectorRegression(unittest.TestCase):
+    """Phase 3 detector. Fixtures are synthesised per test, so these assert
+    detection behaviour rather than the shape of any one real repository."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = import_script(ROOT / "scripts" / "detect_flutter_apps.py")
+        cls.reg = import_script(ROOT / "scripts" / "app_registry.py")
+
+    def setUp(self) -> None:
+        self.base = Path(tempfile.mkdtemp(prefix="detect-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def mkapp(self, rel, name, *, android=True, ios=True, appid="com.e.app",
+              bundle="com.e.app", extensions=(), gradle_kts=False,
+              use_namespace=False, manifest_only=False, flavors=(),
+              version="1.0.0+1", plugin=False, flutter_dep=True):
+        d = self.base / rel if rel != "." else self.base
+        d.mkdir(parents=True, exist_ok=True)
+        deps = "dependencies:\n  flutter:\n    sdk: flutter\n" if flutter_dep else "dependencies:\n  meta: ^1.0.0\n"
+        pub = f"name: {name}\nversion: {version}\nenvironment:\n  sdk: '>=3.0.0 <4.0.0'\n{deps}"
+        if plugin:
+            pub += "flutter:\n  plugin:\n    platforms:\n      android:\n        package: com.e.p\n"
+        (d / "pubspec.yaml").write_text(pub, encoding="utf-8")
+        if android:
+            app = d / "android" / "app"; app.mkdir(parents=True, exist_ok=True)
+            body = ""
+            if not manifest_only:
+                key = "namespace" if use_namespace else "applicationId"
+                body = f'android {{\n    {key} = "{appid}"\n'
+                if flavors:
+                    inner = "".join(f'        {f} {{\n            dimension "d"\n        }}\n' for f in flavors)
+                    body += f"    productFlavors {{\n{inner}    }}\n"
+                body += "}\n"
+            fname = "build.gradle.kts" if gradle_kts else "build.gradle"
+            (app / fname).write_text(body, encoding="utf-8")
+            if gradle_kts:
+                # A stale Groovy file left behind by a kts migration, carrying
+                # a WRONG id. Reading it instead of the kts file is the bug.
+                (app / "build.gradle").write_text('android {\n    applicationId "com.stale.OLD"\n}\n', encoding="utf-8")
+            if manifest_only:
+                m = app / "src" / "main"; m.mkdir(parents=True, exist_ok=True)
+                (m / "AndroidManifest.xml").write_text(
+                    f'<manifest package="{appid}"/>', encoding="utf-8")
+        if ios:
+            x = d / "ios" / "Runner.xcodeproj"; x.mkdir(parents=True, exist_ok=True)
+            lines = [f"\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {bundle};"]
+            lines += [f"\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {e};" for e in extensions]
+            lines.append("\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = \"$(X).app\";")
+            (x / "project.pbxproj").write_text("\n".join(lines), encoding="utf-8")
+        return d
+
+    def only_app(self):
+        apps = [r for r in self.mod.detect(self.base) if r["kind"] == "app"]
+        self.assertEqual(len(apps), 1, apps)
+        return apps[0]
+
+    def test_single_root_app_is_detected(self) -> None:
+        self.mkapp(".", "solo")
+        a = self.only_app()
+        self.assertEqual((a["project_root"], a["app_name"]), (".", "solo"))
+        self.assertEqual(a["enabled_platforms"], ["android", "ios"])
+        self.assertEqual(a["version_name"], "1.0.0")
+        self.assertEqual(a["build_number"], "1")
+        self.assertEqual(a["errors"], [])
+
+    def test_monorepo_reports_each_app_and_excludes_package_and_plugin(self) -> None:
+        self.mkapp("apps/alpha", "alpha", appid="com.e.alpha", bundle="com.e.alpha")
+        self.mkapp("apps/beta", "beta", appid="com.e.beta", bundle="com.e.beta")
+        self.mkapp("packages/util", "util", android=False, ios=False)
+        self.mkapp("packages/native", "native", plugin=True, ios=False, appid="com.e.pl")
+        recs = self.mod.detect(self.base)
+        kinds = {r["app_name"]: r["kind"] for r in recs}
+        self.assertEqual(kinds.get("alpha"), "app")
+        self.assertEqual(kinds.get("beta"), "app")
+        self.assertEqual(kinds.get("util"), "dart_package")
+        self.assertEqual(kinds.get("native"), "flutter_plugin")
+
+    def test_pure_dart_package_is_not_an_app_even_with_flutter_dep(self) -> None:
+        # flutter dependency but no android/ or ios/ -> not buildable.
+        self.mkapp(".", "libonly", android=False, ios=False)
+        self.assertEqual([r for r in self.mod.detect(self.base) if r["kind"] == "app"], [])
+
+    def test_kts_wins_over_stale_groovy_file(self) -> None:
+        self.mkapp(".", "k", gradle_kts=True, appid="com.e.correct")
+        self.assertEqual(self.only_app()["android_application_id"], "com.e.correct")
+
+    def test_namespace_and_manifest_fallbacks(self) -> None:
+        self.mkapp(".", "ns", use_namespace=True, appid="com.e.ns")
+        self.assertEqual(self.only_app()["android_application_id"], "com.e.ns")
+        shutil.rmtree(self.base); self.base.mkdir()
+        self.mkapp(".", "mf", manifest_only=True, appid="com.e.mf")
+        self.assertEqual(self.only_app()["android_application_id"], "com.e.mf")
+
+    def test_extension_bundle_ids_do_not_shadow_the_app_bundle_id(self) -> None:
+        self.mkapp(".", "ext", bundle="com.e.app",
+                   extensions=("com.e.app.NotificationService", "com.e.app.Widget"))
+        a = self.only_app()
+        self.assertEqual(a["ios_bundle_id"], "com.e.app")
+        self.assertEqual(a["ios_extension_bundle_ids"],
+                         ["com.e.app.NotificationService", "com.e.app.Widget"])
+
+    def test_build_flavors_are_parsed_without_picking_up_gradle_keywords(self) -> None:
+        self.mkapp(".", "fl", flavors=("dev", "prod"))
+        self.assertEqual(self.only_app()["build_flavors"], ["dev", "prod"])
+
+    def test_missing_identifiers_are_reported_not_silently_defaulted(self) -> None:
+        self.mkapp(".", "bad", manifest_only=False, appid="", ios=True, bundle="com.e.b")
+        (self.base / "android/app/build.gradle").write_text("android {\n}\n", encoding="utf-8")
+        a = self.only_app()
+        self.assertIsNone(a["android_application_id"])
+        self.assertTrue(any("applicationId" in e for e in a["errors"]))
+
+    def test_unreadable_pubspec_is_reported_not_crashed(self) -> None:
+        d = self.base / "broken"; d.mkdir(parents=True)
+        (d / "pubspec.yaml").write_text("name: x\n  bad:\n:::\n", encoding="utf-8")
+        recs = self.mod.detect(self.base)
+        self.assertTrue(any(r["kind"] == "unreadable_pubspec" for r in recs))
+
+    def test_build_and_tooling_dirs_are_skipped(self) -> None:
+        self.mkapp(".", "real")
+        for junk in ("build/app", ".dart_tool/x", "ios/Pods/Y"):
+            self.mkapp(junk, "junk_" + junk.replace("/", "_"), android=False, ios=False)
+        names = {r["app_name"] for r in self.mod.detect(self.base)}
+        self.assertIn("real", names)
+        self.assertFalse([n for n in names if n and n.startswith("junk_")], names)
+
+    def test_detected_output_feeds_the_registry_validator(self) -> None:
+        # Integration: a detection must produce a registry entry the existing
+        # Module B validator accepts. This is what makes onboarding automatic.
+        self.mkapp("apps/one", "one", appid="com.e.one", bundle="com.e.one")
+        rec = [r for r in self.mod.detect(self.base) if r["kind"] == "app"][0]
+        entry = self.mod.to_registry_entry(rec, "Owner/Repo")
+        self.assertEqual(entry["lifecycle_state"], "CONFIGURED")
+        registry = {"defaults": {"flutter_version": "3.44.6"},
+                    "apps": {"one": entry}}
+        self.assertEqual(self.reg.validate(registry), [])
+
+    def test_incomplete_detection_becomes_DRAFT_so_registry_stays_valid(self) -> None:
+        self.mkapp(".", "part", ios=False)
+        (self.base / "android/app/build.gradle").write_text("android {\n}\n", encoding="utf-8")
+        rec = [r for r in self.mod.detect(self.base) if r["kind"] == "app"][0]
+        entry = self.mod.to_registry_entry(rec, "Owner/Repo")
+        self.assertEqual(entry["lifecycle_state"], "DRAFT")
+        self.assertTrue(entry["blockers"])
+        self.assertEqual(self.reg.validate({"defaults": {}, "apps": {"part": entry}}), [])
+
+
 def import_script(path: Path):
     spec = importlib.util.spec_from_file_location(path.stem + secrets.token_hex(4), path)
     module = importlib.util.module_from_spec(spec)
