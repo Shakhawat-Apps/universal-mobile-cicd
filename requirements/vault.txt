@@ -1,0 +1,8 @@
+# Optional: only needed for the RestTransport sealed-box path in
+# services/vault/provisioner.py. GitHub's Actions secrets API requires a
+# libsodium sealed box (X25519 + XSalsa20-Poly1305); the platform's pinned
+# `cryptography` provides X25519 but not Salsa20, so it cannot build one.
+#
+# Not required at all if you provision via GhCliTransport, which delegates the
+# identical encryption to `gh secret set`.
+PyNaCl==1.6.2

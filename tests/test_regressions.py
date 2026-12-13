@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import importlib.util
@@ -1876,6 +1877,327 @@ class ManagementApiRegression(unittest.TestCase):
         for probe in ("ghp_" + "A" * 36, "ghs_" + "B" * 36, "password: hunter2",
                       "api_key=abcdefghijkl"):
             self.assertIn("[REDACTED]", r(f"prefix {probe} suffix"), probe)
+
+
+class VaultProvisioningRegression(unittest.TestCase):
+    """Phase 2. The security refusals are asserted by attempting the unsafe
+    operation, and sealed-box encryption is verified by decrypting."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.vp = import_script(ROOT / "services" / "vault" / "provisioner.py")
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="vault-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def sa_json(self, project="p1"):
+        return json.dumps({"type": "service_account", "project_id": project,
+                           "private_key": "x", "client_email": "a@b.iam"})
+
+    def full_env(self):
+        env = {}
+        for spec in self.vp.SHARED_CREDENTIALS:
+            if spec.kind == self.vp.KIND_JSON:
+                env[spec.name] = self.sa_json()
+            elif spec.kind == self.vp.KIND_PEM:
+                env[spec.name] = "-" * 5 + "BEGIN PRIVATE KEY" + "-" * 5 + "\nAAA\n"
+            else:
+                env[spec.name] = "value-" + spec.name.lower()
+        return env
+
+    class FakeTransport:
+        def __init__(self, existing=(), fail_on=(), raise_on_list=False):
+            self.existing = list(existing)
+            self.fail_on = set(fail_on)
+            self.raise_on_list = raise_on_list
+            self.calls = []
+
+        def list_secret_names(self, repo):
+            if self.raise_on_list:
+                raise RuntimeError("cannot list")
+            return list(self.existing)
+
+        def set_secret(self, repo, name, value):
+            self.calls.append((repo, name, value))
+            if name in self.fail_on:
+                raise RuntimeError(f"500 server error on {name}")
+
+    # ---- sealed box ------------------------------------------------------
+
+    def test_sealed_box_round_trips_through_real_libsodium(self) -> None:
+        try:
+            from nacl.public import PrivateKey, SealedBox
+        except ImportError:
+            self.skipTest("PyNaCl not installed")
+        priv = PrivateKey.generate()
+        pub_b64 = base64.b64encode(bytes(priv.public_key)).decode()
+        box = self.vp.PyNaClSealedBox()
+        secret = "s3cret-value-\u00e9\u00e9"
+        ciphertext = box.encrypt(pub_b64, secret)
+        # Decrypting proves real encryption happened, not an encoding trick.
+        plain = SealedBox(priv).decrypt(base64.b64decode(ciphertext)).decode()
+        self.assertEqual(plain, secret)
+        self.assertNotIn(secret, ciphertext)
+        self.assertNotEqual(base64.b64encode(secret.encode()).decode(), ciphertext)
+
+    def test_gh_cli_box_refuses_to_pretend_it_encrypted(self) -> None:
+        # Returning plaintext here would push an unencrypted value to GitHub
+        # while looking like encryption had occurred.
+        with self.assertRaises(self.vp.ProvisionError):
+            self.vp.GhCliSealedBox().encrypt("a2V5", "plaintext")
+
+    def test_rest_transport_sends_ciphertext_not_plaintext(self) -> None:
+        try:
+            from nacl.public import PrivateKey, SealedBox
+        except ImportError:
+            self.skipTest("PyNaCl not installed")
+        priv = PrivateKey.generate()
+        pub_b64 = base64.b64encode(bytes(priv.public_key)).decode()
+        sent = {}
+
+        class Resp:
+            def __init__(self, payload): self._p = payload; self.status = 200
+            def read(self): return json.dumps(self._p).encode()
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def opener(req, timeout=None):
+            if req.full_url.endswith("/public-key"):
+                return Resp({"key_id": "kid1", "key": pub_b64})
+            sent["body"] = json.loads(req.data)
+            sent["url"] = req.full_url
+            return Resp({})
+
+        t = self.vp.RestTransport(lambda repo: "ghs_" + "T" * 36,
+                                  self.vp.PyNaClSealedBox(), opener=opener)
+        t.set_secret("o/r", "GH_WEBHOOK_SECRET", "hunter2")
+        self.assertEqual(sent["body"]["key_id"], "kid1")
+        blob = json.dumps(sent)
+        self.assertNotIn("hunter2", blob, "plaintext left the process")
+        decrypted = SealedBox(priv).decrypt(
+            base64.b64decode(sent["body"]["encrypted_value"])).decode()
+        self.assertEqual(decrypted, "hunter2")
+
+    # ---- the isolation rule ---------------------------------------------
+
+    def test_bulk_refuses_app_scoped_credentials_before_touching_any_repo(self) -> None:
+        transport = self.FakeTransport()
+        p = self.vp.Provisioner(self.vp.EnvVault(self.full_env()), transport)
+        with self.assertRaises(self.vp.SecurityViolation) as ctx:
+            p.bulk_provision(["o/a", "o/b"], ["ANDROID_KEYSTORE_BASE64"])
+        self.assertIn("ANDROID_KEYSTORE_BASE64", str(ctx.exception))
+        self.assertEqual(transport.calls, [],
+                         "a repository was contacted before the refusal")
+
+    def test_bulk_refuses_apple_signing_identity_too(self) -> None:
+        p = self.vp.Provisioner(self.vp.EnvVault(self.full_env()), self.FakeTransport())
+        for name in ("IOS_DISTRIBUTION_CERTIFICATE_BASE64",
+                     "IOS_PROVISIONING_PROFILE_BASE64",
+                     "FIREBASE_SERVICE_ACCOUNT_JSON"):
+            with self.assertRaises(self.vp.SecurityViolation, msg=name):
+                p.bulk_provision(["o/a"], [name])
+
+    def test_app_scoped_is_reachable_only_with_explicit_opt_in(self) -> None:
+        env = {"ANDROID_KEYSTORE_PASSWORD": "pw"}
+        transport = self.FakeTransport()
+        p = self.vp.Provisioner(self.vp.EnvVault(env), transport)
+        refused = p.provision_one("o/a", ["ANDROID_KEYSTORE_PASSWORD"])
+        self.assertEqual(refused.refused, ["ANDROID_KEYSTORE_PASSWORD"])
+        self.assertEqual(transport.calls, [])
+        allowed = p.provision_one("o/a", ["ANDROID_KEYSTORE_PASSWORD"],
+                                  allow_app_scoped=True)
+        self.assertEqual(allowed.created, ["ANDROID_KEYSTORE_PASSWORD"])
+
+    def test_every_shared_credential_is_declared_shared(self) -> None:
+        for spec in self.vp.SHARED_CREDENTIALS:
+            self.assertEqual(spec.scope, self.vp.SCOPE_SHARED, spec.name)
+        for spec in self.vp.APP_CREDENTIALS:
+            self.assertEqual(spec.scope, self.vp.SCOPE_APP, spec.name)
+
+    def test_briefed_shared_names_are_all_present(self) -> None:
+        required = {"GH_APP_ID", "GH_APP_PRIVATE_KEY", "GH_WEBHOOK_SECRET",
+                    "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON", "APP_STORE_CONNECT_API_KEY",
+                    "APP_STORE_CONNECT_ISSUER_ID", "APP_STORE_CONNECT_KEY_ID",
+                    "APPLE_TEAM_ID", "HUAWEI_CLIENT_ID", "HUAWEI_SERVICE_ACCOUNT_JSON",
+                    "SAMSUNG_SERVICE_ACCOUNT_ID", "SAMSUNG_SERVICE_ACCOUNT_PRIVATE_KEY"}
+        self.assertEqual(required - {s.name for s in self.vp.SHARED_CREDENTIALS}, set())
+
+    # ---- idempotency and overwrite --------------------------------------
+
+    def test_existing_secret_is_skipped_not_replaced(self) -> None:
+        transport = self.FakeTransport(existing=["GH_APP_ID"])
+        p = self.vp.Provisioner(self.vp.EnvVault(self.full_env()), transport)
+        res = p.provision_one("o/a", ["GH_APP_ID", "APPLE_TEAM_ID"])
+        self.assertEqual(res.skipped_existing, ["GH_APP_ID"])
+        self.assertEqual(res.created, ["APPLE_TEAM_ID"])
+        self.assertEqual([c[1] for c in transport.calls], ["APPLE_TEAM_ID"])
+
+    def test_overwrite_is_explicit(self) -> None:
+        transport = self.FakeTransport(existing=["GH_APP_ID"])
+        p = self.vp.Provisioner(self.vp.EnvVault(self.full_env()), transport)
+        res = p.provision_one("o/a", ["GH_APP_ID"], overwrite=True)
+        self.assertEqual(res.created, ["GH_APP_ID"])
+
+    def test_unreadable_inventory_refuses_rather_than_guessing(self) -> None:
+        transport = self.FakeTransport(raise_on_list=True)
+        p = self.vp.Provisioner(self.vp.EnvVault(self.full_env()), transport)
+        res = p.provision_one("o/a", ["GH_APP_ID"])
+        self.assertEqual(res.failed, ["GH_APP_ID"])
+        self.assertEqual(transport.calls, [],
+                         "wrote without being able to honour no-overwrite")
+
+    def test_dry_run_writes_nothing(self) -> None:
+        transport = self.FakeTransport()
+        p = self.vp.Provisioner(self.vp.EnvVault(self.full_env()), transport, dry_run=True)
+        res = p.bulk_provision(["o/a", "o/b"])
+        self.assertEqual(transport.calls, [])
+        self.assertTrue(all(r.created for r in res))
+
+    # ---- validation ------------------------------------------------------
+
+    def test_format_validation_rejects_bad_values(self) -> None:
+        v = self.vp.validate_value
+        spec = self.vp.ALL_CREDENTIALS["GOOGLE_PLAY_SERVICE_ACCOUNT_JSON"]
+        self.assertTrue(v(spec, "not json"))
+        self.assertTrue(v(spec, json.dumps({"type": "service_account"})))
+        self.assertEqual(v(spec, self.sa_json()), [])
+        pem = self.vp.ALL_CREDENTIALS["GH_APP_PRIVATE_KEY"]
+        self.assertTrue(v(pem, "nope"))
+        self.assertEqual(v(pem, "-" * 5 + "BEGIN X" + "-" * 5), [])
+        b64 = self.vp.ALL_CREDENTIALS["ANDROID_KEYSTORE_BASE64"]
+        self.assertTrue(v(b64, "!!!not base64!!!"))
+        self.assertEqual(v(b64, base64.b64encode(b"ks").decode()), [])
+        self.assertTrue(v(pem, "   "))
+
+    def test_invalid_value_is_never_sent(self) -> None:
+        env = dict(self.full_env())
+        env["GOOGLE_PLAY_SERVICE_ACCOUNT_JSON"] = "{broken"
+        transport = self.FakeTransport()
+        p = self.vp.Provisioner(self.vp.EnvVault(env), transport)
+        res = p.provision_one("o/a", ["GOOGLE_PLAY_SERVICE_ACCOUNT_JSON"])
+        self.assertEqual(res.failed, ["GOOGLE_PLAY_SERVICE_ACCOUNT_JSON"])
+        self.assertEqual(transport.calls, [])
+
+    def test_unknown_credential_name_is_refused(self) -> None:
+        p = self.vp.Provisioner(self.vp.EnvVault({"X": "1"}), self.FakeTransport())
+        self.assertEqual(p.provision_one("o/a", ["NOT_A_CREDENTIAL"]).refused,
+                         ["NOT_A_CREDENTIAL"])
+
+    # ---- retry behaviour -------------------------------------------------
+
+    def test_transient_failure_is_retried_then_recorded(self) -> None:
+        transport = self.FakeTransport(fail_on=["APPLE_TEAM_ID"])
+        slept = []
+        p = self.vp.Provisioner(self.vp.EnvVault(self.full_env()), transport,
+                                max_attempts=3, sleeper=slept.append)
+        res = p.provision_one("o/a", ["APPLE_TEAM_ID"])
+        self.assertEqual(res.failed, ["APPLE_TEAM_ID"])
+        self.assertEqual(len([c for c in transport.calls if c[1] == "APPLE_TEAM_ID"]), 3)
+        self.assertEqual(len(slept), 2)
+
+    def test_permission_failure_is_not_retried(self) -> None:
+        class Forbidden(self.FakeTransport):
+            def set_secret(self, repo, name, value):
+                self.calls.append((repo, name, value))
+                raise RuntimeError("403 Forbidden")
+
+        transport = Forbidden()
+        slept = []
+        p = self.vp.Provisioner(self.vp.EnvVault(self.full_env()), transport,
+                                max_attempts=5, sleeper=slept.append)
+        res = p.provision_one("o/a", ["APPLE_TEAM_ID"])
+        self.assertEqual(res.failed, ["APPLE_TEAM_ID"])
+        self.assertEqual(len(transport.calls), 1, "a 403 must not be retried")
+        self.assertEqual(slept, [])
+
+    # ---- vaults ----------------------------------------------------------
+
+    def test_file_vault_base64_encodes_binary_credentials(self) -> None:
+        (self.tmp / "ANDROID_KEYSTORE_BASE64").write_bytes(b"\x00binary\xff")
+        (self.tmp / "APPLE_TEAM_ID").write_text("TEAM123", encoding="utf-8")
+        fv = self.vp.FileVault(self.tmp)
+        self.assertEqual(base64.b64decode(fv.get("ANDROID_KEYSTORE_BASE64")),
+                         b"\x00binary\xff")
+        self.assertEqual(fv.get("APPLE_TEAM_ID"), "TEAM123")
+        self.assertIsNone(fv.get("GH_APP_ID"))
+        self.assertIn("APPLE_TEAM_ID", fv.available())
+
+    def test_secret_manager_vault_requires_a_client(self) -> None:
+        with self.assertRaises(self.vp.ProvisionError):
+            self.vp.GoogleSecretManagerVault("proj", client=None)
+
+    def test_secret_manager_vault_reads_through_injected_client(self) -> None:
+        class Payload:
+            def __init__(self, d): self.data = d
+        class Resp:
+            def __init__(self, d): self.payload = Payload(d)
+        class Client:
+            def __init__(self): self.asked = []
+            def access_secret_version(self, name):
+                self.asked.append(name)
+                if "MISSING" in name:
+                    raise RuntimeError("Secret not found")
+                return Resp(b"from-sm")
+        c = Client()
+        v = self.vp.GoogleSecretManagerVault("proj", client=c)
+        self.assertEqual(v.get("APPLE_TEAM_ID"), "from-sm")
+        self.assertIn("projects/proj/secrets/APPLE_TEAM_ID/versions/latest", c.asked[0])
+        self.assertIsNone(v.get("MISSING"))
+
+    def test_readiness_reports_names_only(self) -> None:
+        p = self.vp.Provisioner(self.vp.EnvVault(self.full_env()), self.FakeTransport())
+        r = p.readiness()
+        self.assertTrue(r["ready_for_bulk"])
+        self.assertEqual(r["shared_missing"], [])
+        self.assertIn("ANDROID_KEYSTORE_BASE64", r["app_missing"])
+        blob = json.dumps(r)
+        self.assertNotIn("value-apple_team_id", blob, "a value leaked into readiness")
+
+    def test_readiness_false_when_shared_incomplete(self) -> None:
+        p = self.vp.Provisioner(self.vp.EnvVault({"GH_APP_ID": "1"}), self.FakeTransport())
+        self.assertFalse(p.readiness()["ready_for_bulk"])
+
+    # ---- bulk ------------------------------------------------------------
+
+    def test_bulk_provisions_every_repository_independently(self) -> None:
+        transport = self.FakeTransport(fail_on=["APPLE_TEAM_ID"])
+        p = self.vp.Provisioner(self.vp.EnvVault(self.full_env()), transport,
+                                max_attempts=1)
+        results = p.bulk_provision([f"o/app{i}" for i in range(4)])
+        self.assertEqual(len(results), 4)
+        # One failing credential must not stop the other repos or credentials.
+        for r in results:
+            self.assertEqual(r.failed, ["APPLE_TEAM_ID"])
+            self.assertIn("GH_APP_ID", r.created)
+            self.assertFalse(r.ok)
+
+    def test_gh_cli_transport_passes_value_on_stdin_not_argv(self) -> None:
+        captured = {}
+
+        class Proc:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        def runner(args, **kw):
+            captured["args"] = args
+            captured["input"] = kw.get("input")
+            return Proc()
+
+        t = self.vp.GhCliTransport(runner=runner)
+        t.set_secret("o/r", "GH_APP_ID", "12345")
+        self.assertNotIn("12345", " ".join(captured["args"]),
+                         "secret appeared in argv, visible in the process table")
+        self.assertEqual(captured["input"], "12345")
+        self.assertIn("--body-file", captured["args"])
+
+    def test_assert_no_secret_in_detects_private_key_material(self) -> None:
+        with self.assertRaises(self.vp.SecurityViolation):
+            self.vp.assert_no_secret_in("-" * 5 + "BEGIN RSA PRIVATE KEY" + "-" * 5, "x")
+        self.vp.assert_no_secret_in("harmless text", "x")
 
 
 def import_script(path: Path):
