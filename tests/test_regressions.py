@@ -1589,6 +1589,295 @@ class WorkerAndArtifactRegression(unittest.TestCase):
         self.assertEqual(sorted(results.values()), ["dead_letter", "succeeded"])
 
 
+class ManagementApiRegression(unittest.TestCase):
+    """Phases G + H. Driven against a real ThreadingHTTPServer over loopback,
+    so routing, auth, rate limiting and serialisation are all exercised."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        base = ROOT / "services" / "orchestrator"
+        cls.js = import_script(base / "jobstore.py")
+        cls.art = import_script(base / "artifacts.py")
+        cls.api = import_script(ROOT / "services" / "api" / "server.py")
+
+    READ = "read-token-for-tests"
+    ADMIN = "admin-token-for-tests"
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="api-"))
+        self.now = [1_000_000.0]
+        self.store = self.js.JobStore(":memory:", clock=lambda: self.now[0])
+        self.artifacts = self.art.ArtifactStore(
+            self.art.LocalArtifactBackend(self.tmp / "blobs"),
+            self.tmp / "index", clock=lambda: self.now[0])
+        self.registry = self.tmp / "registry.yml"
+        self.registry.write_text(
+            "defaults: {flutter_version: '3.44.6'}\n"
+            "apps:\n"
+            "  alpha:\n"
+            "    lifecycle_state: CONFIGURED\n"
+            "    repository: o/alpha\n"
+            "    app_name: alpha\n"
+            "    android_application_id: com.o.alpha\n"
+            "    enabled_platforms: [android]\n"
+            "    enabled_stores: []\n", encoding="utf-8")
+        self.httpd = self.api.build_api(
+            self.store, artifacts=self.artifacts,
+            read_token=self.READ, admin_token=self.ADMIN,
+            registry_path=self.registry, host="127.0.0.1", port=0,
+            env={"ANDROID_KEYSTORE_BASE64": "x", "ANDROID_KEYSTORE_PASSWORD": "x",
+                 "ANDROID_KEY_ALIAS": "x", "ANDROID_KEY_PASSWORD": "x"})
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.httpd.shutdown(); self.httpd.server_close()
+        self.store.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def call(self, path, token=None, method="GET"):
+        import urllib.request, urllib.error
+        url = f"http://127.0.0.1:{self.port}{path}"
+        req = urllib.request.Request(url, method=method)
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        if method == "POST":
+            req.data = b""
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                raw = r.read()
+                return r.status, (json.loads(raw) if raw else {})
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            return e.code, (json.loads(raw) if raw else {})
+
+    def enqueue(self, key="j1", app="alpha"):
+        return self.store.enqueue(idempotency_key=key, app_id=app,
+                                  repository=f"o/{app}", sha="a" * 40)[0]
+
+    # ---- authentication --------------------------------------------------
+
+    def test_health_needs_no_credential(self) -> None:
+        code, body = self.call("/health")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["status"], "ok")
+        self.assertIn("queue", body)
+
+    def test_unauthenticated_data_access_is_401(self) -> None:
+        for path in ("/api/stats", "/api/jobs", "/api/apps", "/api/artifacts"):
+            code, _ = self.call(path)
+            self.assertEqual(code, 401, f"{path} served without a token")
+
+    def test_wrong_token_is_401(self) -> None:
+        self.assertEqual(self.call("/api/stats", "nope")[0], 401)
+
+    def test_malformed_authorization_header_is_401(self) -> None:
+        import urllib.request, urllib.error
+        for raw in ("Basic abc", "Bearer", "Bearer    ", self.READ):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/api/stats")
+            req.add_header("Authorization", raw)
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    self.fail(f"header {raw!r} was accepted with {r.status}")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 401, f"header {raw!r}")
+
+    def test_read_token_cannot_reach_mutating_routes(self) -> None:
+        jid = self.enqueue()
+        code, body = self.call(f"/api/jobs/{jid}/cancel", self.READ, "POST")
+        self.assertEqual(code, 403)
+        self.assertEqual(self.store.get(jid)["state"], self.js.STATE_QUEUED,
+                         "read token mutated state")
+
+    def test_admin_token_also_grants_read(self) -> None:
+        self.assertEqual(self.call("/api/stats", self.ADMIN)[0], 200)
+
+    def test_api_with_no_tokens_configured_fails_closed(self) -> None:
+        httpd = self.api.build_api(self.store, read_token="", admin_token="",
+                                   host="127.0.0.1", port=0)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True); t.start()
+        try:
+            import urllib.request, urllib.error
+            try:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/api/stats", timeout=10)
+                self.fail("unconfigured API served data")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 503)
+        finally:
+            httpd.shutdown(); httpd.server_close()
+
+    def test_empty_bearer_never_matches_an_unset_token(self) -> None:
+        auth = self.api.Auth(read_token="", admin_token="")
+        self.assertEqual(auth.role_for("Bearer "), self.api.ROLE_ANON)
+        self.assertEqual(auth.role_for("Bearer x"), self.api.ROLE_ANON)
+
+    # ---- rate limiting ---------------------------------------------------
+
+    def test_rate_limit_returns_429_and_is_per_credential(self) -> None:
+        httpd = self.api.build_api(self.store, read_token=self.READ,
+                                   admin_token=self.ADMIN, host="127.0.0.1",
+                                   port=0, rate_limit=3)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True); t.start()
+        try:
+            import urllib.request, urllib.error
+
+            def hit(token):
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/stats")
+                req.add_header("Authorization", f"Bearer {token}")
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        return r.status
+                except urllib.error.HTTPError as e:
+                    return e.code
+
+            codes = [hit(self.READ) for _ in range(5)]
+            self.assertEqual(codes[:3], [200, 200, 200])
+            self.assertIn(429, codes[3:])
+            # A different credential has its own bucket.
+            self.assertEqual(hit(self.ADMIN), 200)
+        finally:
+            httpd.shutdown(); httpd.server_close()
+
+    def test_limiter_window_expires(self) -> None:
+        clock = [0.0]
+        lim = self.api.RateLimiter(limit=2, window_seconds=10, clock=lambda: clock[0])
+        self.assertTrue(lim.allow("k")); self.assertTrue(lim.allow("k"))
+        self.assertFalse(lim.allow("k"))
+        clock[0] += 11
+        self.assertTrue(lim.allow("k"), "window did not expire")
+
+    # ---- reads -----------------------------------------------------------
+
+    def test_jobs_listing_and_filtering(self) -> None:
+        self.enqueue("a", "alpha"); self.enqueue("b", "beta")
+        code, body = self.call("/api/jobs", self.READ)
+        self.assertEqual(code, 200)
+        self.assertEqual(body["count"], 2)
+        code, body = self.call("/api/jobs?app_id=alpha", self.READ)
+        self.assertEqual(body["count"], 1)
+        code, body = self.call("/api/jobs?state=queued", self.READ)
+        self.assertEqual(body["count"], 2)
+
+    def test_bad_query_parameters_are_400_not_500(self) -> None:
+        self.assertEqual(self.call("/api/jobs?limit=abc", self.READ)[0], 400)
+        self.assertEqual(self.call("/api/jobs?state=bogus", self.READ)[0], 400)
+
+    def test_job_detail_history_and_404(self) -> None:
+        jid = self.enqueue()
+        self.store.claim("w1")
+        self.store.succeed(jid, "w1")
+        code, body = self.call(f"/api/jobs/{jid}", self.READ)
+        self.assertEqual(code, 200)
+        self.assertEqual(body["job"]["state"], "succeeded")
+        code, body = self.call(f"/api/jobs/{jid}/history", self.READ)
+        self.assertEqual([e["kind"] for e in body["events"]],
+                         ["enqueued", "claimed", "succeeded"])
+        self.assertEqual(self.call("/api/jobs/does-not-exist", self.READ)[0], 404)
+        self.assertEqual(self.call("/api/jobs/nope/history", self.READ)[0], 404)
+
+    def test_apps_endpoint_joins_registry_with_live_job_state(self) -> None:
+        jid = self.enqueue("a", "alpha")
+        self.store.claim("w1"); self.store.succeed(jid, "w1")
+        code, body = self.call("/api/apps", self.READ)
+        self.assertEqual(code, 200)
+        alpha = next(a for a in body["apps"] if a["app_id"] == "alpha")
+        self.assertEqual(alpha["android_application_id"], "com.o.alpha")
+        self.assertEqual(alpha["lifecycle_state"], "CONFIGURED")
+        self.assertIsNotNone(alpha["last_successful_build"])
+
+    def test_artifacts_endpoints(self) -> None:
+        jid = self.enqueue()
+        src = self.tmp / "app.aab"; src.write_bytes(b"A" * 32)
+        self.artifacts.store(app_id="alpha", sha="a" * 40, job_id=jid, source=src)
+        code, body = self.call(f"/api/jobs/{jid}/artifacts", self.READ)
+        self.assertEqual(code, 200)
+        self.assertEqual(body["count"], 1)
+        self.assertEqual(body["artifacts"][0]["sha256"],
+                         hashlib.sha256(b"A" * 32).hexdigest())
+        self.assertEqual(self.call("/api/artifacts", self.READ)[1]["count"], 1)
+
+    def test_credential_readiness_reports_names_only(self) -> None:
+        code, body = self.call("/api/credentials", self.READ)
+        self.assertEqual(code, 200)
+        android = body["groups"]["android_signing"]
+        self.assertTrue(android["ready"])
+        self.assertEqual(sorted(android["present"]),
+                         ["ANDROID_KEYSTORE_BASE64", "ANDROID_KEYSTORE_PASSWORD",
+                          "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD"])
+        self.assertIn("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON",
+                      body["groups"]["google_play"]["missing"])
+        # The value "x" was set for every android var; it must appear nowhere.
+        self.assertNotIn('"x"', json.dumps(body))
+
+    # ---- mutations -------------------------------------------------------
+
+    def test_admin_can_cancel_and_double_cancel_is_409(self) -> None:
+        jid = self.enqueue()
+        self.assertEqual(self.call(f"/api/jobs/{jid}/cancel", self.ADMIN, "POST")[0], 200)
+        self.assertEqual(self.store.get(jid)["state"], self.js.STATE_CANCELLED)
+        self.assertEqual(self.call(f"/api/jobs/{jid}/cancel", self.ADMIN, "POST")[0], 409)
+
+    def test_replay_requires_a_dead_lettered_job(self) -> None:
+        jid = self.enqueue()
+        self.assertEqual(self.call(f"/api/jobs/{jid}/replay", self.ADMIN, "POST")[0], 409)
+        self.store.claim("w1")
+        self.store.fail(jid, "w1", category="application")
+        self.assertEqual(self.store.get(jid)["state"], self.js.STATE_DEAD_LETTER)
+        self.assertEqual(self.call(f"/api/jobs/{jid}/replay", self.ADMIN, "POST")[0], 200)
+        self.assertEqual(self.store.get(jid)["state"], self.js.STATE_QUEUED)
+
+    def test_maintenance_recover_is_admin_only(self) -> None:
+        jid = self.enqueue()
+        self.store.claim("w1", lease_seconds=10)
+        self.now[0] += 60
+        self.assertEqual(self.call("/api/maintenance/recover", self.READ, "POST")[0], 403)
+        code, body = self.call("/api/maintenance/recover", self.ADMIN, "POST")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["count"], 1)
+
+    def test_unknown_route_is_404(self) -> None:
+        self.assertEqual(self.call("/api/nope", self.READ)[0], 404)
+
+    # ---- secret hygiene --------------------------------------------------
+
+    def test_failure_detail_is_redacted_in_responses(self) -> None:
+        jid = self.enqueue()
+        self.store.claim("w1")
+        leaked = "ghp_" + "Z" * 36
+        self.store.fail(jid, "w1", category="application",
+                        detail=f"build failed, token={leaked}")
+        code, body = self.call(f"/api/jobs/{jid}", self.READ)
+        self.assertEqual(code, 200)
+        blob = json.dumps(body)
+        self.assertNotIn(leaked, blob, "a token leaked through failure_detail")
+        self.assertIn("[REDACTED]", blob)
+
+    def test_response_exposes_only_allowlisted_fields(self) -> None:
+        jid = self.enqueue()
+        body = self.call(f"/api/jobs/{jid}", self.READ)[1]
+        self.assertNotIn("payload", body["job"],
+                         "payload is not allowlisted and must not be returned")
+        for field in ("id", "app_id", "state", "attempts"):
+            self.assertIn(field, body["job"])
+
+    def test_fingerprint_does_not_reveal_the_token(self) -> None:
+        fp = self.api.fingerprint(self.ADMIN)
+        self.assertEqual(len(fp), 8)
+        self.assertNotIn(fp, self.ADMIN)
+        self.assertEqual(self.api.fingerprint(""), "none")
+
+    def test_redact_covers_common_secret_shapes(self) -> None:
+        r = self.api.redact
+        for probe in ("ghp_" + "A" * 36, "ghs_" + "B" * 36, "password: hunter2",
+                      "api_key=abcdefghijkl"):
+            self.assertIn("[REDACTED]", r(f"prefix {probe} suffix"), probe)
+
+
 def import_script(path: Path):
     name = path.stem + secrets.token_hex(4)
     spec = importlib.util.spec_from_file_location(name, path)
