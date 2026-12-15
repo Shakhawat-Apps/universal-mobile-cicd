@@ -1,0 +1,123 @@
+{
+  "generated_at": "2026-12-13T16:36:02+00:00",
+  "commit": "6475f30",
+  "tests": {
+    "total": 174,
+    "passing": 174,
+    "failing": 0,
+    "command": "python -m unittest discover -s tests -p \"test_*.py\"",
+    "classes": [
+      "AppRegistryRegression",
+      "BootstrapHarness",
+      "FlutterDetectorRegression",
+      "JobStoreRegression",
+      "ManagementApiRegression",
+      "RuntimeConfigRegression",
+      "SigningRegression",
+      "StaticPolicyRegression",
+      "StoreAdapterMockRegression",
+      "VaultProvisioningRegression",
+      "WebhookReceiverRegression",
+      "WorkerAndArtifactRegression"
+    ]
+  },
+  "modules": {
+    "flutter_detector": {
+      "status": "VERIFIED",
+      "path": "scripts/detect_flutter_apps.py"
+    },
+    "app_registry": {
+      "status": "VERIFIED",
+      "path": "scripts/app_registry.py"
+    },
+    "webhook_receiver": {
+      "status": "VERIFIED",
+      "path": "services/webhook/receiver.py",
+      "note": "never processed a real GitHub delivery (B4)"
+    },
+    "central_zero_yaml_workflow": {
+      "status": "IMPLEMENTED",
+      "path": ".github/workflows/build-any-repo.yml",
+      "note": "never executed on CI; needs APP_REPO_TOKEN (B2)"
+    },
+    "job_store_queue": {
+      "status": "VERIFIED",
+      "path": "services/orchestrator/jobstore.py"
+    },
+    "worker_agent": {
+      "status": "VERIFIED",
+      "path": "services/orchestrator/worker.py",
+      "note": "never run a real flutter build"
+    },
+    "artifact_store": {
+      "status": "VERIFIED",
+      "path": "services/orchestrator/artifacts.py"
+    },
+    "management_api": {
+      "status": "VERIFIED",
+      "path": "services/api/server.py"
+    },
+    "credential_vault": {
+      "status": "VERIFIED",
+      "path": "services/vault/provisioner.py"
+    },
+    "secret_name_auditor": {
+      "status": "VERIFIED",
+      "path": "services/vault/provisioner.py",
+      "note": "found real typo HUWAEI_SERVICES_ACCOUNT_JSON (B1)"
+    },
+    "github_app_bootstrap": {
+      "status": "NOT_STARTED"
+    },
+    "repository_enumeration": {
+      "status": "NOT_STARTED"
+    },
+    "gcp_terraform": {
+      "status": "BLOCKED_EXTERNAL",
+      "note": "gcloud unavailable here (B7)"
+    },
+    "postgres_migrations": {
+      "status": "NOT_STARTED",
+      "note": "sqlite jobstore is the current store of record"
+    },
+    "dashboard_ui": {
+      "status": "NOT_STARTED",
+      "note": "management API it would consume exists"
+    },
+    "adapter_google_play": {
+      "status": "BLOCKED_EXTERNAL",
+      "path": "scripts/store_google_play_deploy.py"
+    },
+    "adapter_huawei": {
+      "status": "BLOCKED_EXTERNAL",
+      "path": "scripts/store_huawei_deploy.py"
+    },
+    "adapter_samsung": {
+      "status": "BLOCKED_EXTERNAL",
+      "path": "scripts/store_samsung_deploy.py"
+    },
+    "adapter_amazon": {
+      "status": "BLOCKED_EXTERNAL",
+      "path": "scripts/store_amazon_deploy.py"
+    },
+    "adapter_appstore": {
+      "status": "BLOCKED_EXTERNAL",
+      "path": "scripts/store_appstore_upload.sh"
+    }
+  },
+  "counts": {
+    "verified": 9,
+    "implemented": 1,
+    "blocked_external": 6,
+    "not_started": 4
+  },
+  "authenticated_provider_calls": 0,
+  "store_uploads_performed": 0,
+  "next_task": {
+    "id": "B1",
+    "action": "Re-add HUAWEI_SERVICE_ACCOUNT_JSON under the correct spelling and delete HUWAEI_SERVICES_ACCOUNT_JSON",
+    "command": "python services/vault/provisioner.py --repo Shakhawat-Apps/universal-mobile-cicd",
+    "owner": "user"
+  },
+  "next_implementable_module": "github_app_bootstrap"
+}

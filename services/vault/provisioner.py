@@ -101,6 +101,8 @@ APP_CREDENTIALS: tuple[CredentialSpec, ...] = (
                    "Certificate password"),
     CredentialSpec("IOS_PROVISIONING_PROFILE_BASE64", SCOPE_APP, KIND_BASE64_FILE,
                    "Provisioning profile for one bundle id"),
+    CredentialSpec("SAMSUNG_CONTENT_ID", SCOPE_APP, KIND_TEXT,
+                   "Galaxy Store content id for one app (an identifier, not a secret)"),
     CredentialSpec("FIREBASE_SERVICE_ACCOUNT_JSON", SCOPE_APP, KIND_JSON,
                    "Firebase deploy service account",
                    ("type", "project_id", "private_key", "client_email")),
@@ -486,3 +488,103 @@ class Provisioner:
             "app_missing": sorted(n for n in app if n not in available),
             "ready_for_bulk": all(n in available for n in shared),
         }
+
+
+# ------------------------------------------------------- name auditing
+
+# Edit distance below which a live name is treated as a probable typo of a
+# canonical one rather than an unrelated custom secret.
+TYPO_SIMILARITY = 0.72
+
+
+def _similarity(a: str, b: str) -> float:
+    import difflib
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def audit_secret_names(live_names: Iterable[str],
+                       *, expect: Iterable[str] | None = None) -> dict[str, Any]:
+    """Compare configured secret names against the canonical set.
+
+    This exists because a misspelled secret name fails SILENTLY: the adapter
+    looks up the canonical name, finds nothing, and reports the credential as
+    absent. Nothing errors, nothing is logged as wrong, and the deploy simply
+    never runs. A real instance was found on 2026-12-13 -
+    HUWAEI_SERVICES_ACCOUNT_JSON, two typos away from
+    HUAWEI_SERVICE_ACCOUNT_JSON ("HUWAEI" transposes A/W, "SERVICES" adds an
+    S) - which the Huawei adapter would have treated as "no credential
+    configured" indefinitely.
+
+    Reports NAMES only; no value is read.
+    """
+    live = sorted({n for n in live_names if n})
+    canonical = set(ALL_CREDENTIALS)
+    expected = sorted(expect) if expect is not None else [s.name for s in SHARED_CREDENTIALS]
+
+    recognised = [n for n in live if n in canonical]
+    unrecognised = [n for n in live if n not in canonical]
+
+    probable_typos: list[dict[str, Any]] = []
+    unknown: list[str] = []
+    for name in unrecognised:
+        best, score = None, 0.0
+        for candidate in canonical:
+            if candidate in live:
+                # Already configured correctly, so this is not a typo OF it.
+                continue
+            ratio = _similarity(name, candidate)
+            if ratio > score:
+                best, score = candidate, ratio
+        if best is not None and score >= TYPO_SIMILARITY:
+            probable_typos.append({"configured": name, "probable_intent": best,
+                                   "similarity": round(score, 3)})
+        else:
+            unknown.append(name)
+
+    missing = [n for n in expected if n not in live]
+    return {
+        "recognised": recognised,
+        "probable_typos": probable_typos,
+        "unknown": unknown,
+        "missing_expected": missing,
+        "clean": not probable_typos,
+    }
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI: audit the secret names configured on a repository."""
+    import argparse
+    ap = argparse.ArgumentParser(description="Audit GitHub secret NAMES against the canonical set.")
+    ap.add_argument("--repo", required=True, help="owner/name")
+    ap.add_argument("--expect", choices=("shared", "app", "all"), default="shared")
+    args = ap.parse_args(argv)
+
+    transport = GhCliTransport()
+    try:
+        live = transport.list_secret_names(args.repo)
+    except ProvisionError as exc:
+        print(f"::error::{exc}")
+        return 2
+
+    expect = {
+        "shared": [s.name for s in SHARED_CREDENTIALS],
+        "app": [s.name for s in APP_CREDENTIALS],
+        "all": list(ALL_CREDENTIALS),
+    }[args.expect]
+
+    report = audit_secret_names(live, expect=expect)
+    print(f"{args.repo}: {len(report['recognised'])} recognised, "
+          f"{len(report['missing_expected'])} expected-but-missing")
+    for item in report["probable_typos"]:
+        print(f"  ::error::MISSPELLED  {item['configured']}"
+              f"  -> probably meant {item['probable_intent']}"
+              f"  (similarity {item['similarity']})")
+    for name in report["unknown"]:
+        print(f"  ::notice::unrecognised (not a canonical platform name): {name}")
+    for name in report["missing_expected"]:
+        print(f"  missing: {name}")
+    return 1 if report["probable_typos"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

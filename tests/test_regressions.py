@@ -2194,6 +2194,56 @@ class VaultProvisioningRegression(unittest.TestCase):
         self.assertEqual(captured["input"], "12345")
         self.assertIn("--body-file", captured["args"])
 
+    def test_real_huawei_typo_is_caught(self) -> None:
+        # The exact name found configured on the central repo 2026-12-13.
+        # Two typos: HUWAEI transposes A/W, SERVICES adds an S. Without this
+        # check the Huawei adapter reports "no credential configured" forever.
+        report = self.vp.audit_secret_names(
+            ["HUWAEI_SERVICES_ACCOUNT_JSON", "HUAWEI_CLIENT_ID"])
+        self.assertFalse(report["clean"])
+        typo = report["probable_typos"][0]
+        self.assertEqual(typo["configured"], "HUWAEI_SERVICES_ACCOUNT_JSON")
+        self.assertEqual(typo["probable_intent"], "HUAWEI_SERVICE_ACCOUNT_JSON")
+        self.assertGreater(typo["similarity"], 0.9)
+
+    def test_correct_names_audit_clean(self) -> None:
+        names = [s.name for s in self.vp.SHARED_CREDENTIALS]
+        report = self.vp.audit_secret_names(names)
+        self.assertTrue(report["clean"])
+        self.assertEqual(report["probable_typos"], [])
+        self.assertEqual(report["missing_expected"], [])
+        self.assertEqual(sorted(report["recognised"]), sorted(names))
+
+    def test_a_correctly_spelled_name_is_not_reported_as_its_own_typo(self) -> None:
+        # If the canonical name is already configured, a similar extra name
+        # must not be attributed to it.
+        report = self.vp.audit_secret_names(
+            ["HUAWEI_SERVICE_ACCOUNT_JSON", "HUAWEI_SERVICE_ACCOUNT_JSON_OLD"])
+        intents = [t["probable_intent"] for t in report["probable_typos"]]
+        self.assertNotIn("HUAWEI_SERVICE_ACCOUNT_JSON", intents)
+
+    def test_unrelated_custom_secret_is_noted_not_flagged_as_typo(self) -> None:
+        report = self.vp.audit_secret_names(["MY_UNRELATED_WEBHOOK_URL"])
+        self.assertEqual(report["probable_typos"], [])
+        self.assertIn("MY_UNRELATED_WEBHOOK_URL", report["unknown"])
+        self.assertTrue(report["clean"], "an unknown name is not a typo")
+
+    def test_samsung_content_id_is_recognised_not_mistaken_for_account_id(self) -> None:
+        report = self.vp.audit_secret_names(["SAMSUNG_CONTENT_ID"], expect=[])
+        self.assertEqual(report["probable_typos"], [])
+        self.assertIn("SAMSUNG_CONTENT_ID", report["recognised"])
+
+    def test_missing_expected_names_are_listed(self) -> None:
+        report = self.vp.audit_secret_names(["GH_APP_ID"], expect=["GH_APP_ID", "APPLE_TEAM_ID"])
+        self.assertEqual(report["missing_expected"], ["APPLE_TEAM_ID"])
+        self.assertTrue(report["clean"], "missing is not the same as misspelled")
+
+    def test_auditor_reads_names_only(self) -> None:
+        report = self.vp.audit_secret_names(["GH_APP_ID", "HUWAEI_SERVICES_ACCOUNT_JSON"])
+        blob = json.dumps(report)
+        for shape in ("BEGIN", "ghp_", "private_key"):
+            self.assertNotIn(shape, blob)
+
     def test_assert_no_secret_in_detects_private_key_material(self) -> None:
         with self.assertRaises(self.vp.SecurityViolation):
             self.vp.assert_no_secret_in("-" * 5 + "BEGIN RSA PRIVATE KEY" + "-" * 5, "x")
