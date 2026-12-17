@@ -24,3 +24,6 @@ GoogleService-Info.plist
 
 # Local environment file. Only .env.example is tracked.
 .env
+
+# Notebook execution venv (created by services/notebooks/engine.py).
+.venv-notebooks/

@@ -2250,6 +2250,250 @@ class VaultProvisioningRegression(unittest.TestCase):
         self.vp.assert_no_secret_in("harmless text", "x")
 
 
+NB_VENV = ROOT / ".venv-notebooks"
+NB_FIXTURES = ROOT / "tests" / "fixtures" / "notebooks"
+
+
+class NotebookEngineRegression(unittest.TestCase):
+    """Phase 8. Discovery and validation run in the platform interpreter;
+    execution tests drive a REAL Jupyter kernel in .venv-notebooks and are
+    skipped (never faked) when that environment is absent."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.eng = import_script(ROOT / "services" / "notebooks" / "engine.py")
+        cls.env = cls.eng.NotebookEnvironment(NB_VENV)
+        cls.live = cls.env.exists and cls.env.has_module("nbclient")
+
+    def setUp(self) -> None:
+        self.out = Path(tempfile.mkdtemp(prefix="nbt-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.out, ignore_errors=True)
+
+    def runner(self):
+        if not self.live:
+            self.skipTest("notebook venv absent: python -m venv .venv-notebooks && "
+                          ".venv-notebooks/Scripts/python -m pip install -r requirements/notebooks.txt")
+        return self.eng.NotebookRunner(self.env)
+
+    def fx(self, name):
+        return NB_FIXTURES / name
+
+    # ---- validation (no kernel needed) -----------------------------------
+
+    def test_valid_notebook_passes_validation(self) -> None:
+        ref = self.eng.validate_notebook(self.fx("ok_simple.ipynb"))
+        self.assertTrue(ref.valid, ref.errors)
+        self.assertEqual(ref.code_cell_count, 2)
+        self.assertEqual(ref.kernel_name, "python3")
+        self.assertEqual(ref.language, "python")
+
+    def test_malformed_json_is_diagnosed_not_raised(self) -> None:
+        ref = self.eng.validate_notebook(self.fx("malformed.ipynb"))
+        self.assertFalse(ref.valid)
+        self.assertTrue(any("not valid JSON" in e for e in ref.errors), ref.errors)
+
+    def test_missing_kernelspec_is_reported(self) -> None:
+        ref = self.eng.validate_notebook(self.fx("no_kernel.ipynb"))
+        self.assertFalse(ref.valid)
+        self.assertTrue(any("kernelspec" in e for e in ref.errors), ref.errors)
+
+    def test_missing_file_is_reported(self) -> None:
+        ref = self.eng.validate_notebook(self.out / "nope.ipynb")
+        self.assertFalse(ref.valid)
+
+    def test_discovery_finds_fixtures_and_skips_checkpoints(self) -> None:
+        ck = NB_FIXTURES / ".ipynb_checkpoints"
+        ck.mkdir(exist_ok=True)
+        (ck / "ghost.ipynb").write_text("{}", encoding="utf-8")
+        try:
+            found = {n.path for n in self.eng.discover_notebooks(NB_FIXTURES)}
+            self.assertIn("ok_simple.ipynb", found)
+            self.assertFalse([p for p in found if "checkpoint" in p], found)
+        finally:
+            shutil.rmtree(ck, ignore_errors=True)
+
+    # ---- classification --------------------------------------------------
+
+    def _repo(self, files: dict) -> Path:
+        base = self.out / "repo"
+        for rel, content in files.items():
+            p = base / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+        return base
+
+    def _nb(self, code: str) -> str:
+        return json.dumps({"cells": [{"cell_type": "code", "metadata": {},
+                                      "outputs": [], "source": code,
+                                      "execution_count": None}],
+                           "metadata": {"kernelspec": {"name": "python3"}},
+                           "nbformat": 4, "nbformat_minor": 5})
+
+    def test_classification_separates_notebook_shapes(self) -> None:
+        e = self.eng
+        cases = [
+            ({"a.ipynb": self._nb("print(1)")}, e.KIND_NOTEBOOK_ONLY),
+            ({"a.ipynb": self._nb("import pandas as pd")}, e.KIND_DATA_SCIENCE),
+            ({"a.ipynb": self._nb("import torch")}, e.KIND_ML_NOTEBOOK),
+            ({"a.ipynb": self._nb("print(1)"), "requirements.txt": "requests\n"},
+             e.KIND_PYTHON_NOTEBOOK),
+            ({"requirements.txt": "requests\n", "main.py": "print(1)"}, e.KIND_PYTHON_ONLY),
+            ({"README.md": "hi"}, e.KIND_UNKNOWN),
+        ]
+        for files, expected in cases:
+            shutil.rmtree(self.out / "repo", ignore_errors=True)
+            got = self.eng.classify_repository(self._repo(files))["kind"]
+            self.assertEqual(got, expected, f"{list(files)} -> {got}")
+
+    def test_notebook_plus_flutter_is_not_misread_as_a_flutter_app(self) -> None:
+        # A mixed repo must be recognised as mixed; handing it to the Flutter
+        # builder alone would silently skip every notebook.
+        repo = self._repo({"analysis.ipynb": self._nb("import pandas"),
+                           "pubspec.yaml": "name: app\n"})
+        info = self.eng.classify_repository(repo)
+        self.assertEqual(info["kind"], self.eng.KIND_MIXED_FLUTTER)
+        self.assertTrue(info["has_flutter_project"])
+        self.assertEqual(info["notebook_count"], 1)
+
+    def test_gpu_is_hinted_never_assumed(self) -> None:
+        repo = self._repo({"t.ipynb": self._nb("import torch")})
+        self.assertTrue(self.eng.classify_repository(repo)["requires_gpu_hint"])
+        shutil.rmtree(repo, ignore_errors=True)
+        repo = self._repo({"t.ipynb": self._nb("import pandas")})
+        self.assertFalse(self.eng.classify_repository(repo)["requires_gpu_hint"])
+
+    # ---- secret handling --------------------------------------------------
+
+    def test_platform_credentials_are_scrubbed_from_the_runtime_env(self) -> None:
+        dirty = {"GH_APP_PRIVATE_KEY": "k", "APP_REPO_TOKEN": "t",
+                 "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON": "j", "ANDROID_KEY_ALIAS": "a",
+                 "GITHUB_TOKEN": "g", "API_ADMIN_TOKEN": "x",
+                 "PATH": "/usr/bin", "HOME": "/home/u"}
+        clean = self.eng.scrub_environment(dirty)
+        for leaked in ("GH_APP_PRIVATE_KEY", "APP_REPO_TOKEN", "GITHUB_TOKEN",
+                       "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON", "ANDROID_KEY_ALIAS",
+                       "API_ADMIN_TOKEN"):
+            self.assertNotIn(leaked, clean, f"{leaked} reachable from notebook code")
+        self.assertEqual(clean["PATH"], "/usr/bin")
+        self.assertEqual(clean["MPLBACKEND"], "Agg")
+
+    def test_redaction_covers_secret_shapes(self) -> None:
+        r = self.eng.redact
+        for probe in ("ghp_" + "A" * 36, "AKIA" + "B" * 16, "password: hunter2",
+                      "api_key=abcdefghijkl"):
+            self.assertIn("[REDACTED]", r(f"x {probe} y"), probe)
+
+    # ---- the never-overwrite rule ----------------------------------------
+
+    def test_executing_a_notebook_over_itself_is_refused(self) -> None:
+        if not self.live:
+            self.skipTest("notebook venv absent")
+        src = self.out / "same.ipynb"
+        shutil.copy(self.fx("ok_simple.ipynb"), src)
+        with self.assertRaises(self.eng.NotebookError):
+            self.eng.NotebookRunner(self.env).execute(src, src)
+
+    # ---- real kernel execution -------------------------------------------
+
+    def test_valid_notebook_executes_and_records_output(self) -> None:
+        r = self.runner().execute(self.fx("ok_simple.ipynb"),
+                                  self.out / "ok.ipynb", cell_timeout=120)
+        self.assertTrue(r.ok, r.output[-600:])
+        self.assertEqual(r.failed_cells, [])
+        self.assertIn("answer=42", (self.out / "ok.ipynb").read_text(encoding="utf-8"))
+        self.assertGreater(r.duration_seconds, 0)
+
+    def test_source_notebook_is_never_modified(self) -> None:
+        src = self.fx("ok_simple.ipynb")
+        before = src.read_bytes()
+        self.runner().execute(src, self.out / "copy.ipynb", cell_timeout=120)
+        self.assertEqual(src.read_bytes(), before,
+                         "the human-edited source notebook was rewritten")
+
+    def test_failed_cell_is_detected_and_never_reported_as_success(self) -> None:
+        r = self.runner().execute(self.fx("failing_cell.ipynb"),
+                                  self.out / "fail.ipynb", cell_timeout=120)
+        self.assertFalse(r.ok)
+        self.assertEqual(len(r.failed_cells), 1)
+        self.assertEqual(r.failed_cells[0]["ename"], "ValueError")
+        self.assertEqual(r.failed_cells[0]["cell_index"], 1)
+
+    def test_missing_dependency_surfaces_as_module_not_found(self) -> None:
+        r = self.runner().execute(self.fx("missing_dependency.ipynb"),
+                                  self.out / "dep.ipynb", cell_timeout=120)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.failed_cells[0]["ename"], "ModuleNotFoundError")
+
+    def test_parameters_override_the_notebooks_own_defaults(self) -> None:
+        # Regression: inserting the injected cell at index 0 lets the
+        # notebook's own defaults run afterwards and silently overwrite it.
+        # Papermill inserts AFTER the cell tagged "parameters".
+        runner = self.runner()
+        r = runner.execute(self.fx("parameterised.ipynb"), self.out / "p.ipynb",
+                           parameters={"multiplier": 7}, cell_timeout=120)
+        self.assertTrue(r.ok, r.output[-600:])
+        text = (self.out / "p.ipynb").read_text(encoding="utf-8")
+        self.assertIn("result=70", text)
+        self.assertNotIn("result=10", text)
+        d = runner.execute(self.fx("parameterised.ipynb"), self.out / "d.ipynb",
+                           cell_timeout=120)
+        self.assertIn("result=10", (self.out / "d.ipynb").read_text(encoding="utf-8"))
+
+    def test_timeout_is_enforced_and_marked(self) -> None:
+        r = self.runner().execute(self.fx("slow.ipynb"), self.out / "slow.ipynb",
+                                  timeout=8, cell_timeout=5)
+        self.assertFalse(r.ok)
+        self.assertTrue(r.timed_out or r.failed_cells,
+                        "a 45s sleep under an 8s budget neither timed out nor errored")
+
+    def test_secret_printed_by_a_cell_is_redacted_from_captured_output(self) -> None:
+        r = self.runner().execute(self.fx("prints_secret.ipynb"),
+                                  self.out / "sec.ipynb", cell_timeout=120)
+        self.assertNotIn("ghp_" + "A" * 36, r.output)
+
+    def test_html_and_python_exports_are_produced(self) -> None:
+        runner = self.runner()
+        runner.execute(self.fx("ok_simple.ipynb"), self.out / "ok.ipynb", cell_timeout=120)
+        html = runner.convert(self.out / "ok.ipynb", "html", self.out / "reports")
+        py = runner.convert(self.out / "ok.ipynb", "python", self.out / "reports")
+        self.assertIsNotNone(html, "nbconvert --to html produced nothing")
+        self.assertTrue(html.read_text(encoding="utf-8", errors="replace").lstrip()
+                        .lower().startswith("<!doctype html"))
+        self.assertIsNotNone(py)
+        self.assertIn("6 * 7", py.read_text(encoding="utf-8"))
+
+    def test_unsupported_export_format_is_rejected(self) -> None:
+        if not self.live:
+            self.skipTest("notebook venv absent")
+        with self.assertRaises(self.eng.NotebookError):
+            self.eng.NotebookRunner(self.env).convert(
+                self.fx("ok_simple.ipynb"), "powerpoint", self.out)
+
+    def test_execution_report_counts_match_results(self) -> None:
+        runner = self.runner()
+        good = runner.execute(self.fx("ok_simple.ipynb"), self.out / "g.ipynb",
+                              cell_timeout=120)
+        bad = runner.execute(self.fx("failing_cell.ipynb"), self.out / "b.ipynb",
+                             cell_timeout=120)
+        rep = self.eng.execution_report([good, bad], repository="o/r", commit="abc")
+        self.assertEqual((rep["total"], rep["succeeded"], rep["failed"]), (2, 1, 1))
+        self.assertEqual(rep["repository"], "o/r")
+
+    def test_artifact_checksum_is_stable_and_content_dependent(self) -> None:
+        a = self.out / "a.txt"; a.write_bytes(b"payload")
+        b = self.out / "b.txt"; b.write_bytes(b"payload")
+        c = self.out / "c.txt"; c.write_bytes(b"different")
+        self.assertEqual(self.eng.checksum(a), self.eng.checksum(b))
+        self.assertNotEqual(self.eng.checksum(a), self.eng.checksum(c))
+
+    def test_environment_reports_a_real_kernel(self) -> None:
+        if not self.live:
+            self.skipTest("notebook venv absent")
+        self.assertIn("python3", self.env.kernel_specs())
+
+
 def import_script(path: Path):
     name = path.stem + secrets.token_hex(4)
     spec = importlib.util.spec_from_file_location(name, path)

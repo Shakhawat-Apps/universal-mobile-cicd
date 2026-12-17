@@ -1,0 +1,9 @@
+# Jupyter execution toolchain. Installed into a per-repository venv by
+# services/notebooks/engine.py, never into the platform interpreter: notebook
+# execution runs repository-supplied code, which must not be able to import or
+# shadow platform modules.
+nbformat==5.10.4
+nbclient==0.10.2
+nbconvert==7.16.6
+ipykernel==6.29.5
+jupyter-client==8.6.3
