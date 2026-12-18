@@ -2494,6 +2494,339 @@ class NotebookEngineRegression(unittest.TestCase):
         self.assertIn("python3", self.env.kernel_specs())
 
 
+class IosSigningRegression(unittest.TestCase):
+    """Phase 6B. Certificates and profiles are generated for real with
+    openssl, so parsing and expiry logic is exercised against genuine
+    PKCS#12 and CMS structures rather than hand-written bytes."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.ios = import_script(ROOT / "services" / "ios" / "signing.py")
+        cls.openssl = shutil.which("openssl")
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="ios-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # ---------- fixture builders (real crypto) ----------
+
+    def make_p12(self, password="pw", days=365, cn="Apple Distribution: Acme",
+                 ou="TEAM123456"):
+        """A genuine PKCS#12 built with the pinned cryptography package."""
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives.serialization import pkcs12
+        import datetime as dtm
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = x509.Name([
+            x509.NameAttribute(NameOID.COMMON_NAME, cn),
+            x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, ou),
+        ])
+        now = dtm.datetime.now(dtm.timezone.utc)
+        cert = (x509.CertificateBuilder()
+                .subject_name(subject).issuer_name(subject)
+                .public_key(key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - dtm.timedelta(days=1))
+                .not_valid_after(now + dtm.timedelta(days=days))
+                .sign(key, hashes.SHA256()))
+        blob = pkcs12.serialize_key_and_certificates(
+            b"dist", key, cert, None,
+            serialization.BestAvailableEncryption(password.encode())
+            if password else serialization.NoEncryption())
+        path = self.tmp / f"dist-{days}-{ou}.p12"
+        path.write_bytes(blob)
+        der = cert.public_bytes(serialization.Encoding.DER)
+        return path, der
+
+    def make_profile(self, *, app_id="TEAM123456.com.example.app",
+                     teams=("TEAM123456",), days=365, name="Acme AppStore",
+                     devices=None, get_task_allow=False, all_devices=False,
+                     certs=(), sign=True):
+        """A .mobileprovision: a CMS-SIGNED plist, not a bare plist."""
+        import datetime as dtm, plistlib, uuid as uuidmod
+        doc = {
+            "Name": name, "UUID": str(uuidmod.uuid4()),
+            "TeamIdentifier": list(teams),
+            "ExpirationDate": dtm.datetime.now(dtm.timezone.utc) + dtm.timedelta(days=days),
+            "Entitlements": {"application-identifier": app_id,
+                             "get-task-allow": get_task_allow},
+            "DeveloperCertificates": list(certs),
+        }
+        if devices:
+            doc["ProvisionedDevices"] = list(devices)
+        if all_devices:
+            doc["ProvisionsAllDevices"] = True
+        payload = plistlib.dumps(doc)
+
+        out = self.tmp / f"{name.replace(' ', '_')}.mobileprovision"
+        if sign and self.openssl:
+            key = self.tmp / "signer.key"; crt = self.tmp / "signer.crt"
+            plist_file = self.tmp / "payload.plist"
+            plist_file.write_bytes(payload)
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                            "-keyout", str(key), "-out", str(crt), "-days", "2",
+                            "-nodes", "-subj", "/CN=profile-signer"],
+                           capture_output=True, check=True, timeout=120)
+            proc = subprocess.run(["openssl", "cms", "-sign", "-in", str(plist_file),
+                                   "-signer", str(crt), "-inkey", str(key),
+                                   "-outform", "DER", "-nodetach", "-binary"],
+                                  capture_output=True, check=False, timeout=120)
+            if proc.returncode == 0 and proc.stdout:
+                out.write_bytes(proc.stdout)
+                return out
+        out.write_bytes(payload)   # unsigned fallback
+        return out
+
+    # ---------- project readiness ----------
+
+    def make_app(self, *, ios=True, pbxproj=True, bundle="com.example.app",
+                 podfile=True, lock=True, extensions=(), style="Manual",
+                 target="13.0"):
+        root = self.tmp / "app"
+        (root).mkdir(parents=True, exist_ok=True)
+        (root / "pubspec.yaml").write_text(
+            "name: app\nenvironment:\n  flutter: '>=3.0.0'\n", encoding="utf-8")
+        if not ios:
+            return root
+        proj = root / "ios" / "Runner.xcodeproj"
+        proj.mkdir(parents=True, exist_ok=True)
+        (root / "ios" / "Runner").mkdir(parents=True, exist_ok=True)
+        (root / "ios" / "Runner" / "Info.plist").write_text("<plist/>", encoding="utf-8")
+        if podfile:
+            (root / "ios" / "Podfile").write_text("platform :ios, '13.0'\n", encoding="utf-8")
+        if lock:
+            (root / "ios" / "Podfile.lock").write_text("PODFILE CHECKSUM: x\n", encoding="utf-8")
+        if pbxproj:
+            lines = [f"\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {bundle};",
+                     f"\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = {target};",
+                     f"\t\t\t\tCODE_SIGN_STYLE = {style};"]
+            lines += [f"\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {e};" for e in extensions]
+            (proj / "project.pbxproj").write_text("\n".join(lines), encoding="utf-8")
+        return root
+
+    def test_complete_ios_project_is_buildable(self) -> None:
+        rep = self.ios.inspect_ios_project(self.make_app())
+        self.assertTrue(rep.buildable, rep.blockers)
+        self.assertEqual(rep.bundle_id, "com.example.app")
+        self.assertEqual(rep.deployment_target, "13.0")
+        self.assertTrue(rep.uses_manual_signing)
+
+    def test_app_without_ios_directory_is_not_dispatched_to_macos(self) -> None:
+        rep = self.ios.inspect_ios_project(self.make_app(ios=False))
+        self.assertFalse(rep.buildable)
+        self.assertTrue(any("no ios/" in b for b in rep.blockers), rep.blockers)
+
+    def test_non_flutter_directory_is_rejected(self) -> None:
+        empty = self.tmp / "empty"; empty.mkdir()
+        rep = self.ios.inspect_ios_project(empty)
+        self.assertFalse(rep.buildable)
+        self.assertTrue(any("pubspec" in b for b in rep.blockers))
+
+    def test_missing_pbxproj_blocks(self) -> None:
+        rep = self.ios.inspect_ios_project(self.make_app(pbxproj=False))
+        self.assertFalse(rep.buildable)
+
+    def test_extension_bundle_ids_do_not_shadow_the_app(self) -> None:
+        rep = self.ios.inspect_ios_project(self.make_app(
+            bundle="com.example.app",
+            extensions=("com.example.app.Widget", "com.example.app.Notify")))
+        self.assertEqual(rep.bundle_id, "com.example.app")
+        self.assertEqual(rep.extension_bundle_ids,
+                         ["com.example.app.Notify", "com.example.app.Widget"])
+
+    def test_automatic_signing_is_warned_about(self) -> None:
+        rep = self.ios.inspect_ios_project(self.make_app(style="Automatic"))
+        self.assertTrue(any("Automatic" in w for w in rep.warnings), rep.warnings)
+
+    def test_unlocked_podfile_warns_but_does_not_block(self) -> None:
+        rep = self.ios.inspect_ios_project(self.make_app(lock=False))
+        self.assertTrue(rep.buildable)
+        self.assertTrue(any("Podfile.lock" in w for w in rep.warnings))
+
+    # ---------- profile parsing ----------
+
+    def test_cms_signed_profile_parses(self) -> None:
+        if not self.openssl:
+            self.skipTest("openssl unavailable")
+        p = self.make_profile()
+        prof = self.ios.parse_provisioning_profile(p)
+        # Proves the CMS wrapper was handled: a plain plist parser raises here.
+        self.assertEqual(prof.bundle_id, "com.example.app")
+        self.assertEqual(prof.team_ids, ["TEAM123456"])
+        self.assertEqual(prof.distribution, self.ios.DISTRIBUTION_APP_STORE)
+        self.assertFalse(prof.expired)
+
+    def test_signed_profile_is_not_a_bare_plist(self) -> None:
+        if not self.openssl:
+            self.skipTest("openssl unavailable")
+        import plistlib
+        raw = self.make_profile().read_bytes()
+        with self.assertRaises(Exception):
+            plistlib.loads(raw)          # the trap this module exists to avoid
+        self.assertEqual(
+            self.ios.parse_provisioning_profile(
+                self.make_profile()).bundle_id, "com.example.app")
+
+    def test_expired_profile_is_detected(self) -> None:
+        prof = self.ios.parse_provisioning_profile(self.make_profile(days=-5))
+        self.assertTrue(prof.expired)
+        self.assertLess(prof.days_until_expiry, 0)
+
+    def test_distribution_type_inference(self) -> None:
+        e = self.ios
+        self.assertEqual(e.parse_provisioning_profile(
+            self.make_profile(name="store")).distribution, e.DISTRIBUTION_APP_STORE)
+        self.assertEqual(e.parse_provisioning_profile(
+            self.make_profile(name="adhoc", devices=["d1"])).distribution,
+            e.DISTRIBUTION_AD_HOC)
+        self.assertEqual(e.parse_provisioning_profile(
+            self.make_profile(name="dev", devices=["d1"], get_task_allow=True)
+            ).distribution, e.DISTRIBUTION_DEVELOPMENT)
+        self.assertEqual(e.parse_provisioning_profile(
+            self.make_profile(name="ent", all_devices=True)).distribution,
+            e.DISTRIBUTION_ENTERPRISE)
+
+    def test_wildcard_app_id_matches(self) -> None:
+        prof = self.ios.parse_provisioning_profile(
+            self.make_profile(app_id="TEAM123456.com.example.*"))
+        self.assertTrue(prof.matches_bundle_id("com.example.anything"))
+        self.assertFalse(prof.matches_bundle_id("com.other.app"))
+
+    def test_garbage_file_raises_a_clear_error(self) -> None:
+        bad = self.tmp / "junk.mobileprovision"
+        bad.write_bytes(b"\x00\x01 not a profile at all")
+        with self.assertRaises(self.ios.SigningError):
+            self.ios.parse_provisioning_profile(bad)
+
+    # ---------- certificate ----------
+
+    def test_p12_is_read_without_installing_it(self) -> None:
+        path, _ = self.make_p12(password="pw", ou="TEAM123456")
+        cert = self.ios.inspect_p12(path, "pw")
+        self.assertEqual(cert.team_id, "TEAM123456")
+        self.assertIn("Apple Distribution", cert.common_name)
+        self.assertFalse(cert.expired)
+        self.assertTrue(cert.sha1)
+
+    def test_wrong_p12_password_is_a_clear_error(self) -> None:
+        path, _ = self.make_p12(password="correct")
+        with self.assertRaises(self.ios.SigningError) as ctx:
+            self.ios.inspect_p12(path, "wrong")
+        self.assertIn("password", str(ctx.exception).lower())
+
+    def test_expired_certificate_is_detected(self) -> None:
+        # not_valid_after in the past: built by backdating the window.
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives.serialization import pkcs12
+        import datetime as dtm
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "old"),
+                          x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, "T1")])
+        now = dtm.datetime.now(dtm.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(key.public_key()).serial_number(1)
+                .not_valid_before(now - dtm.timedelta(days=400))
+                .not_valid_after(now - dtm.timedelta(days=10))
+                .sign(key, hashes.SHA256()))
+        blob = pkcs12.serialize_key_and_certificates(
+            b"x", key, cert, None, serialization.NoEncryption())
+        p = self.tmp / "expired.p12"; p.write_bytes(blob)
+        self.assertTrue(self.ios.inspect_p12(p, "").expired)
+
+    # ---------- combined readiness ----------
+
+    def test_matching_cert_and_profile_are_ready(self) -> None:
+        if not self.openssl:
+            self.skipTest("openssl unavailable")
+        p12, der = self.make_p12(ou="TEAM123456")
+        cert = self.ios.inspect_p12(p12, "pw")
+        prof = self.ios.parse_provisioning_profile(self.make_profile(certs=[der]))
+        r = self.ios.signing_readiness(bundle_id="com.example.app",
+                                       team_id="TEAM123456",
+                                       profile=prof, certificate=cert)
+        self.assertTrue(r["ready"], r["blockers"])
+
+    def test_bundle_id_mismatch_blocks_before_any_build(self) -> None:
+        prof = self.ios.parse_provisioning_profile(self.make_profile())
+        r = self.ios.signing_readiness(bundle_id="com.other.app", profile=prof,
+                                       certificate=self.ios.inspect_p12(
+                                           self.make_p12()[0], "pw"))
+        self.assertFalse(r["ready"])
+        self.assertTrue(any("bundle id" in b for b in r["blockers"]), r["blockers"])
+
+    def test_certificate_absent_from_profile_blocks(self) -> None:
+        if not self.openssl:
+            self.skipTest("openssl unavailable")
+        _, other_der = self.make_p12(ou="TEAM123456", cn="Someone Else")
+        p12, _ = self.make_p12(ou="TEAM123456")
+        cert = self.ios.inspect_p12(p12, "pw")
+        prof = self.ios.parse_provisioning_profile(self.make_profile(certs=[other_der]))
+        r = self.ios.signing_readiness(bundle_id="com.example.app", profile=prof,
+                                       certificate=cert)
+        self.assertFalse(r["ready"])
+        self.assertTrue(any("not one of the certificates" in b for b in r["blockers"]))
+
+    def test_adhoc_profile_rejected_for_app_store_distribution(self) -> None:
+        prof = self.ios.parse_provisioning_profile(self.make_profile(devices=["d1"]))
+        r = self.ios.signing_readiness(bundle_id="com.example.app", profile=prof,
+                                       certificate=self.ios.inspect_p12(
+                                           self.make_p12()[0], "pw"),
+                                       distribution=self.ios.DISTRIBUTION_APP_STORE)
+        self.assertFalse(r["ready"])
+        self.assertTrue(any("app-store" in b for b in r["blockers"]))
+
+    def test_team_id_mismatch_blocks(self) -> None:
+        prof = self.ios.parse_provisioning_profile(self.make_profile())
+        cert = self.ios.inspect_p12(self.make_p12(ou="OTHERTEAM")[0], "pw")
+        r = self.ios.signing_readiness(bundle_id="com.example.app",
+                                       team_id="TEAM123456", profile=prof,
+                                       certificate=cert)
+        self.assertFalse(r["ready"])
+        self.assertTrue(any("OTHERTEAM" in b for b in r["blockers"]))
+
+    def test_imminent_expiry_warns_without_blocking(self) -> None:
+        prof = self.ios.parse_provisioning_profile(self.make_profile(days=3))
+        cert = self.ios.inspect_p12(self.make_p12()[0], "pw")
+        r = self.ios.signing_readiness(bundle_id="com.example.app", profile=prof,
+                                       certificate=cert)
+        self.assertTrue(any("expires in" in w for w in r["warnings"]), r["warnings"])
+
+    def test_missing_material_is_a_blocker_not_a_crash(self) -> None:
+        r = self.ios.signing_readiness(bundle_id="com.example.app")
+        self.assertFalse(r["ready"])
+        self.assertEqual(len(r["blockers"]), 2)
+
+    # ---------- credential naming ----------
+
+    def test_asc_key_alias_is_accepted_and_reported(self) -> None:
+        # The vault declares APP_STORE_CONNECT_API_KEY; this phase names
+        # APP_STORE_CONNECT_API_KEY_P8. Treating the alias as absent would be
+        # indistinguishable from a genuinely missing credential.
+        env = {"APPLE_TEAM_ID": "T", "APP_STORE_CONNECT_KEY_ID": "K",
+               "APP_STORE_CONNECT_ISSUER_ID": "I",
+               "APP_STORE_CONNECT_API_KEY": "p8-content",
+               "APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64": "b64",
+               "APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD": "pw"}
+        r = self.ios.credential_readiness(env)
+        self.assertTrue(r["ready"], r["missing"])
+        self.assertEqual(r["aliases_used"][0]["found_as"], "APP_STORE_CONNECT_API_KEY")
+
+    def test_genuinely_missing_apple_credentials_are_listed(self) -> None:
+        r = self.ios.credential_readiness({"APPLE_TEAM_ID": "T"})
+        self.assertFalse(r["ready"])
+        self.assertIn("APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64", r["missing"])
+        self.assertIn("APP_STORE_CONNECT_API_KEY_P8", r["missing"])
+
+
 def import_script(path: Path):
     name = path.stem + secrets.token_hex(4)
     spec = importlib.util.spec_from_file_location(name, path)

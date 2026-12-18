@@ -1,0 +1,4 @@
+# iOS readiness checks. cryptography reads the distribution .p12 in-process:
+# openssl 3.x rejects the legacy RC2-40-CBC encryption Keychain Access still
+# emits unless -legacy is passed, and that flag is absent on some builds.
+cryptography==48.0.1

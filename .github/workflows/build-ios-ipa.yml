@@ -1,0 +1,272 @@
+name: Build iOS IPA
+
+# Central macOS orchestration. The operator needs no Mac: GitHub's macOS
+# runners do the Xcode work, and the app repository contributes NO workflow
+# file — it is checked out here, exactly like build-any-repo.yml.
+#
+# Readiness is decided on cheap Linux BEFORE a macOS runner starts. macOS
+# minutes bill at 10x Linux, so discovering "no ios/ directory" or "profile
+# expired last week" on the Mac is the expensive way to learn it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "App repo to build, owner/name"
+        required: true
+        type: string
+      ref:
+        description: "Commit SHA or ref"
+        required: true
+        type: string
+      distribution:
+        description: "Export method"
+        required: false
+        default: app-store
+        type: choice
+        options: [app-store, ad-hoc, development, enterprise]
+      upload_testflight:
+        description: "Upload to TestFlight after a successful build"
+        required: false
+        default: false
+        type: boolean
+      xcode_version:
+        description: "Xcode version on the runner (blank = runner default)"
+        required: false
+        type: string
+
+concurrency:
+  group: ios-ipa-${{ inputs.repository }}-${{ inputs.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  readiness:
+    name: Readiness (cheap, Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      buildable: ${{ steps.check.outputs.buildable }}
+      bundle_id: ${{ steps.check.outputs.bundle_id }}
+    steps:
+      - name: Checkout platform
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Preflight - app repo access
+        shell: bash
+        env:
+          APP_TOKEN_SET: ${{ secrets.APP_REPO_TOKEN != '' }}
+          TARGET: ${{ inputs.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$APP_TOKEN_SET" = "true" ]; then exit 0; fi
+          if curl -sf -o /dev/null --max-time 20 "https://api.github.com/repos/${TARGET}"; then
+            echo "${TARGET} is public; no token needed."; exit 0
+          fi
+          echo "::error::APP_REPO_TOKEN is not set and ${TARGET} is not publicly readable. GITHUB_TOKEN is scoped to this repository only and 404s on a private cross-repo clone. Needs a fine-grained PAT with Contents: Read-only. See BLOCKERS.md B2."
+          exit 1
+
+      - name: Checkout target app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          path: .target-app
+          token: ${{ secrets.APP_REPO_TOKEN || github.token }}
+          fetch-depth: 1
+
+      - name: Setup Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned deps
+        run: >-
+          python -m pip install --quiet --disable-pip-version-check
+          -r requirements/validation.txt -r requirements/ios.txt
+
+      - name: Inspect iOS project and Apple credentials
+        id: check
+        shell: bash
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_API_KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64 }}
+          APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          python - <<'PY' | tee readiness.txt >> "$GITHUB_STEP_SUMMARY"
+          import importlib.util, json, os, sys
+          spec = importlib.util.spec_from_file_location("ios", "services/ios/signing.py")
+          ios = importlib.util.module_from_spec(spec); sys.modules["ios"] = ios
+          spec.loader.exec_module(ios)
+
+          rep = ios.inspect_ios_project(".target-app")
+          creds = ios.credential_readiness(dict(os.environ))
+          print("## iOS readiness\n")
+          print(f"- buildable project: **{rep.buildable}**")
+          print(f"- bundle id: `{rep.bundle_id}`")
+          print(f"- deployment target: {rep.deployment_target}")
+          for b in rep.blockers:  print(f"- BLOCKER: {b}")
+          for w in rep.warnings:  print(f"- warning: {w}")
+          print(f"\n- Apple credentials ready: **{creds['ready']}**")
+          for m in creds["missing"]: print(f"- MISSING credential: `{m}`")
+          for a in creds["aliases_used"]:
+              print(f"- note: `{a['canonical']}` satisfied by `{a['found_as']}`")
+
+          out = os.environ["GITHUB_OUTPUT"]
+          with open(out, "a", encoding="utf-8") as fh:
+              fh.write(f"buildable={'true' if rep.buildable and creds['ready'] else 'false'}\n")
+              fh.write(f"bundle_id={rep.bundle_id or ''}\n")
+          PY
+
+      - name: Stop before spending macOS minutes
+        if: steps.check.outputs.buildable != 'true'
+        shell: bash
+        run: |
+          echo "::error::iOS build not attempted. The readiness report above lists the exact blockers. No macOS runner was started, deliberately: macOS minutes bill at 10x Linux and none of these blockers can be resolved on the Mac."
+          exit 1
+
+  build:
+    name: Build signed IPA (macOS)
+    needs: readiness
+    if: needs.readiness.outputs.buildable == 'true'
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout platform
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Checkout target app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          path: .target-app
+          token: ${{ secrets.APP_REPO_TOKEN || github.token }}
+
+      - name: Select Xcode
+        if: inputs.xcode_version != ''
+        run: sudo xcode-select -s "/Applications/Xcode_${{ inputs.xcode_version }}.app"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.21.0
+        with:
+          flutter-version-file: .target-app/pubspec.yaml
+          cache: true
+
+      - name: Resolve Flutter dependencies
+        working-directory: .target-app
+        run: flutter pub get
+
+      - name: Run tests
+        working-directory: .target-app
+        run: flutter test --reporter expanded
+
+      - name: Install signing material into a temporary keychain
+        shell: bash
+        env:
+          P12_BASE64: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          # A dedicated keychain, deleted in a step that always runs. Never the
+          # login keychain: a leftover identity there would be visible to every
+          # later job on a self-hosted runner.
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -base64 24)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+
+          echo "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/dist.p12"
+
+          if [ -n "${PROFILE_BASE64:-}" ]; then
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            echo "$PROFILE_BASE64" | base64 --decode \
+              > "$HOME/Library/MobileDevice/Provisioning Profiles/ci.mobileprovision"
+          fi
+          # Identity COUNT only. Printing the identity list would echo the
+          # certificate common name and hash into the log.
+          echo "signing identities available: $(security find-identity -v -p codesigning "$KEYCHAIN" | grep -c 'valid identities found' || true)"
+
+      - name: Build signed IPA
+        working-directory: .target-app
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          cat > /tmp/ExportOptions.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>${{ inputs.distribution }}</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>uploadSymbols</key><true/>
+          </dict></plist>
+          PLIST
+          flutter build ipa --release --export-options-plist=/tmp/ExportOptions.plist
+
+      - name: Validate the IPA actually exists and is signed
+        working-directory: .target-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          IPA="$(find build/ios/ipa -name '*.ipa' -print -quit 2>/dev/null || true)"
+          if [ -z "$IPA" ]; then
+            echo "::error::flutter build ipa reported success but produced no .ipa. Not reporting this as a successful build."
+            exit 1
+          fi
+          # Structure: an IPA is a zip containing Payload/<App>.app
+          unzip -l "$IPA" | grep -q "Payload/.*\.app/" || {
+            echo "::error::$IPA has no Payload/*.app; it is not a valid IPA"; exit 1; }
+          WORK="$RUNNER_TEMP/ipacheck"; rm -rf "$WORK"; mkdir -p "$WORK"
+          unzip -q "$IPA" -d "$WORK"
+          APP="$(find "$WORK/Payload" -maxdepth 1 -name '*.app' -print -quit)"
+          [ -f "$APP/embedded.mobileprovision" ] || {
+            echo "::error::no embedded.mobileprovision: the app is NOT signed"; exit 1; }
+          codesign --verify --deep --strict "$APP" || {
+            echo "::error::codesign verification failed"; exit 1; }
+          echo "bundle id: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
+          echo "version:   $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
+          echo "build:     $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")"
+          echo "sha256:    $(shasum -a 256 "$IPA" | cut -d' ' -f1)"
+          echo "IPA_PATH=$IPA" >> "$GITHUB_ENV"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ipa-${{ inputs.ref }}
+          path: .target-app/build/ios/ipa/*.ipa
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload to TestFlight
+        if: inputs.upload_testflight && inputs.distribution == 'app-store'
+        env:
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 || secrets.APP_STORE_CONNECT_API_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/private_keys
+          echo "$ASC_KEY" > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
+          xcrun altool --upload-app -f "$IPA_PATH" -t ios \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+          rm -f ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
+
+      - name: Destroy the temporary keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
