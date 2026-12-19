@@ -13,6 +13,8 @@ import secrets
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 import tempfile
 import threading
 import time
@@ -2825,6 +2827,352 @@ class IosSigningRegression(unittest.TestCase):
         self.assertFalse(r["ready"])
         self.assertIn("APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64", r["missing"])
         self.assertIn("APP_STORE_CONNECT_API_KEY_P8", r["missing"])
+
+
+class GitHubAppBootstrapRegression(unittest.TestCase):
+    """Phase B. The App JWT is proved real by VERIFYING its signature with the
+    matching public key, and pagination/rate-limit behaviour is driven through
+    a fake opener that mimics GitHub's actual response shapes."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.gh = import_script(ROOT / "services" / "github_app" / "bootstrap.py")
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.private_pem = key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()).decode()
+        cls.public_pem = key.public_key().public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+    def creds(self, app_id="123456"):
+        return self.gh.AppCredentials(app_id=app_id, private_key_pem=self.private_pem)
+
+    # ---- manifest ---------------------------------------------------------
+
+    def test_manifest_declares_least_privilege_only(self) -> None:
+        m = self.gh.app_manifest(name="UMC", base_url="https://x.test",
+                                 webhook_url="https://x.test/webhook")
+        perms = m["default_permissions"]
+        self.assertEqual(perms.get("contents"), "read")
+        self.assertEqual(perms.get("actions"), "write")
+        for forbidden in ("administration", "members", "organization_administration"):
+            self.assertNotIn(forbidden, perms)
+        # No repository WRITE beyond actions, which exists only to dispatch.
+        writes = {k for k, v in perms.items() if v in ("write", "admin")}
+        self.assertEqual(writes, {"actions"}, writes)
+        self.assertEqual(set(m["default_events"]), set(self.gh.SUBSCRIBED_EVENTS))
+        self.assertFalse(m["public"])
+
+    def test_instructions_reflect_the_manifest_not_a_hardcoded_list(self) -> None:
+        m = self.gh.app_manifest(name="UMC", base_url="https://x.test",
+                                 webhook_url="https://x.test/hook")
+        text = self.gh.bootstrap_instructions(m, org="Shakhawat-Apps")
+        self.assertIn("organizations/Shakhawat-Apps/settings/apps/new", text)
+        for name, level in m["default_permissions"].items():
+            self.assertIn(f"{name}: {level}", text)
+        self.assertIn("GH_APP_ID", text)
+        self.assertIn("GH_WEBHOOK_SECRET", text)
+
+    # ---- credentials ------------------------------------------------------
+
+    def test_credential_validation_catches_wrong_shapes(self) -> None:
+        self.assertEqual(self.creds().validate(), [])
+        bad = self.gh.AppCredentials(app_id="not-numeric", private_key_pem="nope")
+        problems = bad.validate()
+        self.assertTrue(any("numeric" in p for p in problems))
+        self.assertTrue(any("PEM" in p for p in problems))
+        pub_only = self.gh.AppCredentials(app_id="1", private_key_pem=self.public_pem)
+        self.assertTrue(any("not a private key" in p for p in pub_only.validate()))
+
+    def test_from_env_reads_key_from_path(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="gh-"))
+        try:
+            pem = tmp / "app.pem"; pem.write_text(self.private_pem, encoding="utf-8")
+            c = self.gh.AppCredentials.from_env(
+                {"GH_APP_ID": "99", "GH_APP_PRIVATE_KEY_PATH": str(pem)})
+            self.assertEqual(c.app_id, "99")
+            self.assertEqual(c.validate(), [])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_from_env_names_what_is_missing(self) -> None:
+        with self.assertRaises(self.gh.GitHubAppError) as ctx:
+            self.gh.AppCredentials.from_env({})
+        self.assertIn("GH_APP_ID", str(ctx.exception))
+
+    # ---- the JWT ----------------------------------------------------------
+
+    def test_jwt_signature_verifies_against_the_public_key(self) -> None:
+        import jwt as pyjwt
+        now = [1_700_000_000.0]
+        token = self.gh.AppAuth(self.creds("4242"), clock=lambda: now[0]).jwt()
+        # Decoding with the PUBLIC key proves real RS256 signing. A stub that
+        # base64-encoded a payload would fail here.
+        claims = pyjwt.decode(token, self.public_pem, algorithms=["RS256"],
+                              options={"verify_exp": False})
+        self.assertEqual(claims["iss"], "4242")
+        self.assertEqual(claims["iat"], int(now[0]) - self.gh.JWT_BACKDATE_SECONDS)
+        self.assertLessEqual(claims["exp"] - claims["iat"],
+                             self.gh.MAX_JWT_LIFETIME_SECONDS)
+
+    def test_jwt_iat_is_backdated_so_clock_skew_cannot_reject_it(self) -> None:
+        import jwt as pyjwt
+        now = [1_700_000_000.0]
+        token = self.gh.AppAuth(self.creds(), clock=lambda: now[0]).jwt()
+        claims = pyjwt.decode(token, self.public_pem, algorithms=["RS256"],
+                              options={"verify_exp": False})
+        self.assertLess(claims["iat"], now[0], "iat must be in the past")
+
+    def test_jwt_lifetime_over_githubs_ceiling_is_refused(self) -> None:
+        with self.assertRaises(self.gh.GitHubAppError):
+            self.gh.AppAuth(self.creds()).jwt(lifetime=900)
+
+    def test_wrong_public_key_fails_verification(self) -> None:
+        import jwt as pyjwt
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+        other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        other_pub = other.public_key().public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+        token = self.gh.AppAuth(self.creds()).jwt()
+        with self.assertRaises(Exception):
+            pyjwt.decode(token, other_pub, algorithms=["RS256"],
+                         options={"verify_exp": False})
+
+    # ---- fake transport ---------------------------------------------------
+
+    class Fake:
+        """Mimics GitHub response shapes, including Link headers."""
+
+        def __init__(self, routes):
+            self.routes = routes
+            self.calls = []
+
+        def __call__(self, req, timeout=None):
+            url = req.full_url
+            self.calls.append((req.method, url))
+            for pattern, handler in self.routes:
+                if re.search(pattern, url):
+                    return handler(req)
+            raise urllib.error.HTTPError(url, 404, "not found", {}, None)
+
+    @staticmethod
+    def resp(payload, headers=None, status=200):
+        class R:
+            def __init__(self):
+                self.status = status
+                self.headers = headers or {}
+            def read(self): return json.dumps(payload).encode()
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        return lambda req: R()
+
+    def client(self, routes, **kw):
+        return self.gh.GitHubAppClient(
+            self.gh.AppAuth(self.creds()), opener=self.Fake(routes),
+            sleeper=lambda s: None, **kw)
+
+    def token_route(self, perms=None, selection="selected", expires_in=3600):
+        import datetime as dtm
+        exp = (dtm.datetime.now(dtm.timezone.utc)
+               + dtm.timedelta(seconds=expires_in)).isoformat().replace("+00:00", "Z")
+        return (r"/access_tokens", self.resp({
+            "token": "ghs_" + "T" * 36, "expires_at": exp,
+            "permissions": perms if perms is not None else {"contents": "read",
+                                                            "actions": "write"},
+            "repository_selection": selection}))
+
+    # ---- installation tokens ---------------------------------------------
+
+    def test_installation_token_is_parsed_and_never_repr_leaked(self) -> None:
+        c = self.client([self.token_route()])
+        tok = c.installation_token(7)
+        self.assertTrue(tok.token.startswith("ghs_"))
+        self.assertNotIn(tok.token, repr(tok), "token leaked through __repr__")
+        self.assertIn("[REDACTED]", repr(tok))
+
+    def test_token_is_cached_and_not_refetched(self) -> None:
+        fake = self.Fake([self.token_route()])
+        c = self.gh.GitHubAppClient(self.gh.AppAuth(self.creds()), opener=fake,
+                                    sleeper=lambda s: None)
+        c.installation_token(7); c.installation_token(7)
+        self.assertEqual(sum(1 for m, u in fake.calls if "access_tokens" in u), 1)
+
+    def test_token_is_renewed_before_it_expires_mid_clone(self) -> None:
+        # A token expiring in 2 minutes must be replaced, not handed out: a
+        # token that dies during a clone fails the clone.
+        fake = self.Fake([self.token_route(expires_in=120)])
+        c = self.gh.GitHubAppClient(self.gh.AppAuth(self.creds()), opener=fake,
+                                    sleeper=lambda s: None)
+        c.installation_token(7); c.installation_token(7)
+        self.assertEqual(sum(1 for m, u in fake.calls if "access_tokens" in u), 2)
+
+    def test_scoped_token_request_is_not_cached(self) -> None:
+        fake = self.Fake([self.token_route()])
+        c = self.gh.GitHubAppClient(self.gh.AppAuth(self.creds()), opener=fake,
+                                    sleeper=lambda s: None)
+        c.installation_token(7, repositories=["a"])
+        c.installation_token(7, repositories=["b"])
+        self.assertEqual(sum(1 for m, u in fake.calls if "access_tokens" in u), 2)
+
+    def test_token_response_without_a_token_is_an_error(self) -> None:
+        c = self.client([(r"/access_tokens", self.resp({"expires_at": "x"}))])
+        with self.assertRaises(self.gh.GitHubAppError):
+            c.installation_token(7)
+
+    # ---- permissions ------------------------------------------------------
+
+    def test_permission_verification_reports_missing_by_name(self) -> None:
+        c = self.client([self.token_route(perms={"contents": "read"})])
+        tok = c.installation_token(7)
+        v = c.verify_permissions(tok)
+        self.assertFalse(v["ok"])
+        self.assertEqual(v["missing"], ["actions"])
+
+    def test_insufficient_permission_level_is_distinguished_from_missing(self) -> None:
+        c = self.client([self.token_route(perms={"contents": "read",
+                                                 "actions": "read"})])
+        v = c.verify_permissions(c.installation_token(7))
+        self.assertFalse(v["ok"])
+        self.assertEqual(v["missing"], [])
+        self.assertEqual(v["insufficient"][0]["permission"], "actions")
+
+    def test_sufficient_permissions_pass(self) -> None:
+        c = self.client([self.token_route()])
+        self.assertTrue(c.verify_permissions(c.installation_token(7))["ok"])
+
+    # ---- pagination -------------------------------------------------------
+
+    def test_pagination_follows_link_rel_next_not_a_page_counter(self) -> None:
+        page2 = "https://api.github.com/app/installations?per_page=100&page=2"
+        routes = [
+            (r"page=2", self.resp([{"id": 3}, {"id": 4}])),
+            (r"/app/installations(?:\?|$)", self.resp(
+                [{"id": 1}, {"id": 2}], headers={"Link": f'<{page2}>; rel="next"'})),
+        ]
+        c = self.client(routes)
+        ids = [i["id"] for i in c.list_installations()]
+        self.assertEqual(ids, [1, 2, 3, 4], "Link-based pagination dropped a page")
+
+    def test_installation_repositories_unwrap_the_repositories_key(self) -> None:
+        routes = [
+            self.token_route(),
+            (r"/installation/repositories", self.resp(
+                {"total_count": 2, "repositories": [
+                    {"id": 10, "full_name": "o/a", "default_branch": "main"},
+                    {"id": 11, "full_name": "o/b", "default_branch": "main"}]})),
+        ]
+        repos = self.client(routes).list_installation_repositories(7)
+        self.assertEqual([r["full_name"] for r in repos], ["o/a", "o/b"])
+
+    # ---- discovery --------------------------------------------------------
+
+    def test_discovery_deduplicates_a_repo_reachable_twice(self) -> None:
+        # A repo visible through two installations must register once.
+        routes = [
+            (r"/app/installations(?:\?|$)", self.resp([{"id": 1}, {"id": 2}])),
+            self.token_route(),
+            (r"/installation/repositories", self.resp(
+                {"repositories": [{"id": 10, "full_name": "o/shared",
+                                   "default_branch": "main"}]})),
+        ]
+        found = self.client(routes).discover_repositories()
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["full_name"], "o/shared")
+
+    def test_an_inaccessible_installation_does_not_abort_discovery(self) -> None:
+        def forbidden(req):
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden",
+                                         {"x-ratelimit-remaining": "4999"}, None)
+        calls = {"n": 0}
+
+        def repos(req):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return forbidden(req)
+            return self.resp({"repositories": [
+                {"id": 20, "full_name": "o/ok", "default_branch": "main"}]})(req)
+
+        routes = [(r"/app/installations(?:\?|$)", self.resp([{"id": 1}, {"id": 2}])),
+                  self.token_route(),
+                  (r"/installation/repositories", repos)]
+        found = self.client(routes).discover_repositories()
+        self.assertEqual([r["full_name"] for r in found], ["o/ok"])
+
+    # ---- rate limiting and permanent failures -----------------------------
+
+    def test_exhausted_rate_limit_is_retried(self) -> None:
+        state = {"n": 0}
+
+        def flaky(req):
+            state["n"] += 1
+            if state["n"] == 1:
+                raise urllib.error.HTTPError(
+                    req.full_url, 403, "rate limited",
+                    {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1"}, None)
+            return self.resp([{"id": 1}])(req)
+
+        c = self.client([(r"/app/installations", flaky)])
+        self.assertEqual([i["id"] for i in c.list_installations()], [1])
+        self.assertEqual(state["n"], 2)
+
+    def test_permission_403_is_never_retried(self) -> None:
+        state = {"n": 0}
+
+        def denied(req):
+            state["n"] += 1
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden",
+                                         {"x-ratelimit-remaining": "4999"}, None)
+
+        c = self.client([(r"/app/installations", denied)], max_attempts=5)
+        with self.assertRaises(self.gh.PermanentAuthError):
+            c.list_installations()
+        self.assertEqual(state["n"], 1, "a permissions 403 must not be retried")
+
+    def test_404_installation_lookup_returns_none(self) -> None:
+        c = self.client([])
+        self.assertIsNone(c.installation_for("nobody", "nothing"))
+
+    # ---- onboarding -------------------------------------------------------
+
+    def test_onboarding_plan_is_idempotent(self) -> None:
+        discovered = [{"full_name": "o/a", "default_branch": "main"},
+                      {"full_name": "o/b", "default_branch": "main"}]
+        plan = self.gh.plan_onboarding(discovered, already_registered=["O/A"])
+        self.assertEqual(plan["to_onboard"], ["o/b"])
+        self.assertEqual(plan["already_registered"], ["o/a"])
+        self.assertEqual(plan["counts"]["already_registered"], 1)
+
+    def test_archived_and_empty_repositories_are_skipped_with_reasons(self) -> None:
+        discovered = [{"full_name": "o/arch", "default_branch": "main", "archived": True},
+                      {"full_name": "o/empty", "default_branch": None},
+                      {"full_name": "o/good", "default_branch": "main"}]
+        plan = self.gh.plan_onboarding(discovered, [])
+        self.assertEqual(plan["to_onboard"], ["o/good"])
+        reasons = {s["repository"]: s["reason"] for s in plan["skipped"]}
+        self.assertEqual(reasons["o/arch"], "archived")
+        self.assertIn("default branch", reasons["o/empty"])
+
+    # ---- readiness --------------------------------------------------------
+
+    def test_readiness_reports_names_only(self) -> None:
+        r = self.gh.readiness({"GH_APP_ID": "1", "GH_APP_PRIVATE_KEY": "pem-body",
+                               "GH_WEBHOOK_SECRET": "s"})
+        self.assertTrue(r["ready"])
+        self.assertNotIn("pem-body", json.dumps(r))
+        self.assertFalse(self.gh.readiness({})["ready"])
+        self.assertEqual(len(self.gh.readiness({})["missing"]), 3)
+
+    def test_redaction_covers_app_secrets(self) -> None:
+        self.assertIn("[REDACTED]", self.gh.redact("ghs_" + "A" * 36))
+        dash = "-" * 5
+        self.assertIn("[REDACTED]", self.gh.redact(
+            f"{dash}BEGIN RSA PRIVATE KEY{dash}\nbody\n{dash}END RSA PRIVATE KEY{dash}"))
 
 
 def import_script(path: Path):

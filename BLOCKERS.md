@@ -3,31 +3,30 @@
 Only items that genuinely cannot be resolved from inside this repository.
 Each states the exact external action required. Last verified 2026-12-13.
 
-## B1 — `HUWAEI_SERVICES_ACCOUNT_JSON` is misspelled (ACTION REQUIRED)
+## B1 — Huawei secret name still transposed (PARTIALLY FIXED)
 
-**Severity: high — fails silently.**
+**Severity: high — still fails silently.**
 
-The central repo has a secret named `HUWAEI_SERVICES_ACCOUNT_JSON`. The
-canonical name is `HUAWEI_SERVICE_ACCOUNT_JSON`. Two separate typos:
+Progress since 2026-12-13: `SERVICES` was corrected to `SERVICE`. The name is
+now `HUWAEI_SERVICE_ACCOUNT_JSON`. **One typo remains** — `HUWAEI` still
+transposes A and W:
 
-| Configured | Canonical | Difference |
-|---|---|---|
-| `HUWAEI` | `HUAWEI` | A and W transposed |
-| `SERVICES` | `SERVICE` | extra `S` |
+| Configured | Canonical |
+|---|---|
+| `HU**WA**EI_SERVICE_ACCOUNT_JSON` | `HU**AW**EI_SERVICE_ACCOUNT_JSON` |
 
-Nothing errors. The Huawei adapter looks up the canonical name, finds nothing,
-and reports "credential not configured" indefinitely.
+Auditor similarity rose 0.945 → 0.963, which is the detector confirming the
+name got *closer* without becoming correct. The Huawei adapter still finds
+nothing under the canonical name and still reports "credential not configured".
 
-**Fix:** add the secret again under the correct name, then delete the typo:
+Only you can fix this: `gh secret set` needs the credential VALUE, and GitHub
+never returns an existing secret's value.
 
 ```bash
-gh secret set HUAWEI_SERVICE_ACCOUNT_JSON --repo Shakhawat-Apps/universal-mobile-cicd < path/to/key.json
-gh secret delete HUWAEI_SERVICES_ACCOUNT_JSON --repo Shakhawat-Apps/universal-mobile-cicd
+gh secret set HUAWEI_SERVICE_ACCOUNT_JSON --repo Shakhawat-Apps/universal-mobile-cicd < key.json
+gh secret delete HUWAEI_SERVICE_ACCOUNT_JSON --repo Shakhawat-Apps/universal-mobile-cicd
 python services/vault/provisioner.py --repo Shakhawat-Apps/universal-mobile-cicd   # must exit 0
 ```
-
-Detected by `audit_secret_names` (similarity 0.945) and guarded by
-`test_real_huawei_typo_is_caught`.
 
 ## B2 — `APP_REPO_TOKEN` is not set (blocks the zero-YAML proof)
 

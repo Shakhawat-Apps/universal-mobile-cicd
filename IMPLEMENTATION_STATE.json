@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-13T16:36:02+00:00",
-  "commit": "6475f30",
+  "generated_at": "2026-12-19T18:40:06+00:00",
+  "commit": "59c0d6f",
   "tests": {
-    "total": 174,
-    "passing": 174,
+    "total": 250,
+    "passing": 250,
     "failing": 0,
     "command": "python -m unittest discover -s tests -p \"test_*.py\"",
     "classes": [
@@ -67,10 +67,14 @@
       "note": "found real typo HUWAEI_SERVICES_ACCOUNT_JSON (B1)"
     },
     "github_app_bootstrap": {
-      "status": "NOT_STARTED"
+      "status": "VERIFIED",
+      "path": "services/github_app/bootstrap.py",
+      "note": "JWT proved by public-key signature verification; live GitHub calls never made"
     },
     "repository_enumeration": {
-      "status": "NOT_STARTED"
+      "status": "VERIFIED",
+      "path": "services/github_app/bootstrap.py",
+      "note": "Link-header pagination + cross-installation dedup; no real installation exists"
     },
     "gcp_terraform": {
       "status": "BLOCKED_EXTERNAL",
@@ -103,21 +107,35 @@
     "adapter_appstore": {
       "status": "BLOCKED_EXTERNAL",
       "path": "scripts/store_appstore_upload.sh"
+    },
+    "ios_readiness_signing": {
+      "status": "VERIFIED",
+      "path": "services/ios/signing.py"
+    },
+    "ios_ipa_workflow": {
+      "status": "IMPLEMENTED",
+      "path": ".github/workflows/build-ios-ipa.yml",
+      "note": "never executed; APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64 absent"
+    },
+    "notebook_engine": {
+      "status": "VERIFIED",
+      "path": "services/notebooks/engine.py",
+      "note": "real Jupyter kernel execution in .venv-notebooks"
     }
   },
   "counts": {
-    "verified": 9,
-    "implemented": 1,
+    "verified": 13,
+    "implemented": 2,
     "blocked_external": 6,
-    "not_started": 4
+    "not_started": 2
   },
   "authenticated_provider_calls": 0,
   "store_uploads_performed": 0,
   "next_task": {
     "id": "B1",
-    "action": "Re-add HUAWEI_SERVICE_ACCOUNT_JSON under the correct spelling and delete HUWAEI_SERVICES_ACCOUNT_JSON",
+    "action": "HUWAEI_SERVICE_ACCOUNT_JSON still transposes A/W; rename to HUAWEI_SERVICE_ACCOUNT_JSON",
     "command": "python services/vault/provisioner.py --repo Shakhawat-Apps/universal-mobile-cicd",
     "owner": "user"
   },
-  "next_implementable_module": "github_app_bootstrap"
+  "next_implementable_module": "postgres_migrations"
 }
