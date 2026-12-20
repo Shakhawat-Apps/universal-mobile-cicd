@@ -77,7 +77,13 @@ class Config:
 
     def __init__(self, env=None):
         env = env if env is not None else os.environ
-        self.webhook_secret = env.get("WEBHOOK_SECRET", "")
+        # GH_WEBHOOK_SECRET is the canonical name the credential vault
+        # declares and bulk-provisions; WEBHOOK_SECRET is the original
+        # local-development name and is kept as an alias. Reading only one
+        # of them means a vault-provisioned secret is invisible here and the
+        # receiver refuses every delivery for a reason nothing explains.
+        self.webhook_secret = (env.get("GH_WEBHOOK_SECRET")
+                               or env.get("WEBHOOK_SECRET", ""))
         self.app_id = env.get("GITHUB_APP_ID", "")
         self.private_key_path = env.get("GITHUB_APP_PRIVATE_KEY_PATH", "")
         self.central_repo = env.get("CENTRAL_REPO", "")
@@ -96,7 +102,7 @@ class Config:
         deployment is visible immediately rather than at the first push."""
         out = []
         if not self.webhook_secret:
-            out.append("WEBHOOK_SECRET")
+            out.append("GH_WEBHOOK_SECRET")
         if not self.central_repo:
             out.append("CENTRAL_REPO")
         if not self.dry_run:

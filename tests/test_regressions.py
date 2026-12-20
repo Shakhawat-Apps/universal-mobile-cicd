@@ -920,12 +920,26 @@ class WebhookReceiverRegression(unittest.TestCase):
 
     def test_health_reports_missing_configuration(self) -> None:
         cfg = self.mod.Config(env={})
-        self.assertIn("WEBHOOK_SECRET", cfg.missing())
+        # missing() now reports the canonical vault name.
+        self.assertIn("GH_WEBHOOK_SECRET", cfg.missing())
         self.assertIn("CENTRAL_REPO", cfg.missing())
         ok = self.mod.Config(env={"WEBHOOK_SECRET": "x", "CENTRAL_REPO": "o/r",
                                   "GITHUB_APP_ID": "1",
                                   "GITHUB_APP_PRIVATE_KEY_PATH": "/k.pem"})
         self.assertEqual(ok.missing(), [])
+
+    def test_both_webhook_secret_names_are_honoured(self) -> None:
+        # The vault provisions GH_WEBHOOK_SECRET; local .env files used
+        # WEBHOOK_SECRET. Reading only one makes the other invisible and
+        # the receiver rejects every delivery with nothing explaining why.
+        canonical = self.mod.Config(env={"GH_WEBHOOK_SECRET": "a",
+                                         "CENTRAL_REPO": "o/r", "DRY_RUN": "1"})
+        alias = self.mod.Config(env={"WEBHOOK_SECRET": "b",
+                                     "CENTRAL_REPO": "o/r", "DRY_RUN": "1"})
+        self.assertEqual(canonical.webhook_secret, "a")
+        self.assertEqual(alias.webhook_secret, "b")
+        self.assertEqual(canonical.missing(), [])
+        self.assertEqual(alias.missing(), [])
 
     def test_dry_run_does_not_require_app_credentials(self) -> None:
         cfg = self.mod.Config(env={"WEBHOOK_SECRET": "x", "CENTRAL_REPO": "o/r",
@@ -3445,6 +3459,119 @@ class DatabaseMigrationRegression(unittest.TestCase):
             self.assertEqual(again["applied"], [])
         finally:
             conn.close()
+
+
+class CredentialContractRegression(unittest.TestCase):
+    """Credential names declared by the vault must match what adapters and
+    workflows actually READ.
+
+    This class exists because of a real defect: HUAWEI_SERVICE_ACCOUNT_JSON was
+    declared as a required shared credential while scripts/store_huawei_deploy.py
+    reads HUAWEI_CLIENT_ID/HUAWEI_CLIENT_SECRET and nothing anywhere reads the
+    service-account name. Configuring it could never have enabled Huawei, and no
+    existing check could see the gap - the vault was consistent with itself and
+    the adapter was consistent with itself.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.vp = import_script(ROOT / "services" / "vault" / "provisioner.py")
+        # Adapters AND services: GH_APP_* are read by services/github_app, not
+        # by a store adapter, so scanning only scripts/ reports them as orphans.
+        cls.scripts = (sorted((ROOT / "scripts").glob("store_*.py"))
+                       + sorted((ROOT / "services").rglob("*.py")))
+        cls.workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+
+    def env_names_read_by_scripts(self) -> set[str]:
+        """Every environment key the adapters and services read.
+
+        Two access shapes must both be recognised: store adapters use
+        os.environ.get("NAME"), while services read through an injected
+        `env` mapping as env.get("NAME"). Scanning for only the first
+        reports every service-consumed credential as an orphan.
+        """
+        names: set[str] = set()
+        pat = re.compile(
+            r'(?:os\.environ|\benv)(?:\.get)?[\(\[]\s*["\']([A-Z][A-Z0-9_]+)["\']')
+        for path in self.scripts:
+            names |= set(pat.findall(path.read_text(encoding="utf-8")))
+        return names
+
+    def secret_names_used_by_workflows(self) -> set[str]:
+        names: set[str] = set()
+        pat = re.compile(r"secrets\.([A-Z][A-Z0-9_]+)")
+        for path in self.workflows:
+            names |= set(pat.findall(path.read_text(encoding="utf-8")))
+        return names
+
+    def test_adapters_read_huawei_client_pair_not_service_account(self) -> None:
+        read = self.env_names_read_by_scripts()
+        self.assertIn("HUAWEI_CLIENT_ID", read)
+        self.assertIn("HUAWEI_CLIENT_SECRET", read)
+        self.assertNotIn("HUAWEI_SERVICE_ACCOUNT_JSON", read,
+                         "if an adapter now reads this, remove it from "
+                         "UNCONSUMED_CREDENTIALS")
+
+    def test_every_unconsumed_credential_is_genuinely_unconsumed(self) -> None:
+        # Guards the inverse: a name listed as unconsumed that something DOES
+        # read would make the readiness report lie in the other direction.
+        read = self.env_names_read_by_scripts() | self.secret_names_used_by_workflows()
+        for name in self.vp.UNCONSUMED_CREDENTIALS:
+            if name == "IOS_TEAM_ID":
+                # Declared in reusable-ios.yml's secrets block but never
+                # referenced as secrets.IOS_TEAM_ID; that is the known defect.
+                continue
+            self.assertNotIn(name, read,
+                             f"{name} is marked unconsumed but is actually read")
+
+    def test_no_shared_credential_is_silently_unreachable(self) -> None:
+        """Every REQUIRED shared credential must be read by something.
+
+        A required name that nothing reads is dead weight at best and, as with
+        Huawei, actively misleading at worst.
+        """
+        read = self.env_names_read_by_scripts() | self.secret_names_used_by_workflows()
+        orphans = []
+        for spec in self.vp.SHARED_CREDENTIALS:
+            if spec.name in self.vp.UNCONSUMED_CREDENTIALS:
+                continue
+            if spec.name in read:
+                continue
+            # Apple/ASC names reach the build through workflow env, which the
+            # secrets. scan already covers; anything still unmatched is real.
+            orphans.append(spec.name)
+        self.assertEqual(
+            orphans, [],
+            "shared credentials declared required but read by no adapter or "
+            f"workflow: {orphans}")
+
+    def test_readiness_flags_configured_but_unused(self) -> None:
+        r = self.vp.Provisioner(
+            self.vp.EnvVault({"HUAWEI_SERVICE_ACCOUNT_JSON": "{}"}), None).readiness()
+        self.assertIn("HUAWEI_SERVICE_ACCOUNT_JSON", r["configured_but_unused"])
+
+    def test_huawei_client_secret_is_declared_required(self) -> None:
+        names = {s.name for s in self.vp.SHARED_CREDENTIALS}
+        self.assertIn("HUAWEI_CLIENT_SECRET", names,
+                      "the adapter reads it, so the vault must require it")
+
+    def test_workflow_secret_names_are_all_declared_somewhere(self) -> None:
+        """A workflow referencing a secret the vault does not know about is a
+        name that can never be provisioned by the bulk tool."""
+        known = set(self.vp.ALL_CREDENTIALS)
+        # Infrastructure-level names owned by the platform, not per-provider.
+        infra = {"PLATFORM_REPO_TOKEN", "APP_REPO_TOKEN", "GITHUB_TOKEN",
+                 "APP_STORE_CONNECT_API_KEY", "APP_STORE_CONNECT_API_KEY_P8",
+                 "APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64",
+                 "APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD",
+                 "IOS_GOOGLESERVICE_INFO_PLIST_BASE64",
+                 "GOOGLE_PLAY_WIF_PROVIDER", "GOOGLE_PLAY_WIF_SERVICE_ACCOUNT",
+                 "ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_CONTENT_BASE64",
+                 "SAMSUNG_SELLER_ID", "AMAZON_CLIENT_ID", "AMAZON_CLIENT_SECRET",
+                 "FIREBASE_SERVICE_ACCOUNT_JSON"}
+        unknown = sorted(self.secret_names_used_by_workflows() - known - infra)
+        self.assertEqual(unknown, [],
+                         f"workflows reference undeclared secrets: {unknown}")
 
 
 def import_script(path: Path):

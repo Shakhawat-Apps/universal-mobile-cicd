@@ -79,9 +79,17 @@ SHARED_CREDENTIALS: tuple[CredentialSpec, ...] = (
     CredentialSpec("APP_STORE_CONNECT_ISSUER_ID", SCOPE_SHARED, KIND_TEXT, "ASC issuer id"),
     CredentialSpec("APP_STORE_CONNECT_KEY_ID", SCOPE_SHARED, KIND_TEXT, "ASC key id"),
     CredentialSpec("APPLE_TEAM_ID", SCOPE_SHARED, KIND_TEXT, "Apple Team ID"),
-    CredentialSpec("HUAWEI_CLIENT_ID", SCOPE_SHARED, KIND_TEXT, "AppGallery client id"),
+    # The Huawei adapter (scripts/store_huawei_deploy.py) authenticates with the
+    # legacy API-client pair and reads HUAWEI_CLIENT_ID / HUAWEI_CLIENT_SECRET.
+    # HUAWEI_SERVICE_ACCOUNT_JSON is Huawei's newer Service Account mode, which
+    # this platform does NOT yet implement - see CONSUMED_BY below and
+    # docs/huawei.md. It is declared so the vault can carry it, and flagged as
+    # unconsumed so nobody concludes that configuring it enables Huawei.
+    CredentialSpec("HUAWEI_CLIENT_ID", SCOPE_SHARED, KIND_TEXT, "AppGallery API client id"),
+    CredentialSpec("HUAWEI_CLIENT_SECRET", SCOPE_SHARED, KIND_TEXT,
+                   "AppGallery API client secret - what the adapter actually reads"),
     CredentialSpec("HUAWEI_SERVICE_ACCOUNT_JSON", SCOPE_SHARED, KIND_JSON,
-                   "AppGallery service account"),
+                   "AppGallery Service Account (NOT yet consumed by any adapter)"),
     CredentialSpec("SAMSUNG_SERVICE_ACCOUNT_ID", SCOPE_SHARED, KIND_TEXT, "Seller API account id"),
     CredentialSpec("SAMSUNG_SERVICE_ACCOUNT_PRIVATE_KEY", SCOPE_SHARED, KIND_PEM,
                    "Seller API private key (PEM)"),
@@ -107,6 +115,15 @@ APP_CREDENTIALS: tuple[CredentialSpec, ...] = (
                    "Firebase deploy service account",
                    ("type", "project_id", "private_key", "client_email")),
 )
+
+# Credentials no adapter or workflow reads yet. Configuring one of these does
+# NOT enable its provider. Kept explicit so the readiness report can say so
+# rather than letting "present" imply "working".
+UNCONSUMED_CREDENTIALS: frozenset[str] = frozenset({
+    "HUAWEI_SERVICE_ACCOUNT_JSON",   # platform implements API-client mode only
+    "IOS_TEAM_ID",                   # declared in reusable-ios.yml, never read
+})
+
 
 ALL_CREDENTIALS: dict[str, CredentialSpec] = {
     spec.name: spec for spec in (*SHARED_CREDENTIALS, *APP_CREDENTIALS)
@@ -481,11 +498,16 @@ class Provisioner:
         available = set(self.vault.available())
         shared = [s.name for s in SHARED_CREDENTIALS]
         app = [s.name for s in APP_CREDENTIALS]
+        configured_but_unused = sorted(
+            n for n in available if n in UNCONSUMED_CREDENTIALS)
         return {
             "shared_present": sorted(n for n in shared if n in available),
             "shared_missing": sorted(n for n in shared if n not in available),
             "app_present": sorted(n for n in app if n in available),
             "app_missing": sorted(n for n in app if n not in available),
+            # Present but read by nothing: configuring these does not enable
+            # their provider, and reporting them as simply "present" misleads.
+            "configured_but_unused": configured_but_unused,
             "ready_for_bulk": all(n in available for n in shared),
         }
 
