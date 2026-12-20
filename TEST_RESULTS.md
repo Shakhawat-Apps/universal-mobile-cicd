@@ -13,12 +13,12 @@ python services/vault/provisioner.py --repo Shakhawat-Apps/universal-mobile-cicd
 
 | Suite | Result |
 |---|---|
-| Full regression suite | **250 / 250 pass** |
+| Full regression suite | **276 / 276 pass**, 1 skipped (live Postgres) |
 | Security scanner | pass (no tracked credentials, keys or tokens) |
 | Workflow call-graph validator | pass |
 | Secret-name auditor | **exit 1 — 1 misspelled name** (see BLOCKERS.md B1) |
 
-Growth: 20 → 35 → 47 → 66 → 92 → 118 → 142 → 167 → 174 → 197 → 222 → 250. No test has been
+Growth: 20 → 35 → 47 → 66 → 92 → 118 → 142 → 167 → 174 → 197 → 222 → 250 → 276. No test has been
 deleted, skipped or weakened to achieve a pass.
 
 ## What the suite actually exercises

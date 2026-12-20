@@ -3175,6 +3175,278 @@ class GitHubAppBootstrapRegression(unittest.TestCase):
             f"{dash}BEGIN RSA PRIVATE KEY{dash}\nbody\n{dash}END RSA PRIVATE KEY{dash}"))
 
 
+class DatabaseMigrationRegression(unittest.TestCase):
+    """Phase 7. Runner logic is driven through a recording connection double;
+    live Postgres tests are SKIPPED (never faked) unless DATABASE_URL is set."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mig = import_script(ROOT / "services" / "db" / "migrations.py")
+        cls.schema_dir = ROOT / "services" / "db" / "schema"
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="mig-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, name, sql):
+        p = self.tmp / name
+        p.write_text(sql, encoding="utf-8")
+        return p
+
+    class FakeCursor:
+        def __init__(self, owner): self.owner = owner
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, sql, params=None):
+            self.owner.executed.append((sql, params))
+            if self.owner.fail_on and self.owner.fail_on in sql:
+                raise RuntimeError("deliberate SQL failure")
+        def fetchone(self):
+            if self.owner.executed and "pg_try_advisory_lock" in self.owner.executed[-1][0]:
+                return (self.owner.lock_granted,)
+            return (0,)
+        def fetchall(self): return list(self.owner.rows)
+
+    class FakeConn:
+        def __init__(self, rows=(), fail_on=None, lock_granted=True):
+            self.executed = []
+            self.rows = rows
+            self.fail_on = fail_on
+            self.lock_granted = lock_granted
+            self.commits = 0
+            self.rollbacks = 0
+        def cursor(self): return DatabaseMigrationRegression.FakeCursor(self)
+        def commit(self): self.commits += 1
+        def rollback(self): self.rollbacks += 1
+
+    def runner(self, **kw):
+        conn = self.FakeConn(**kw)
+        return self.mig.MigrationRunner(conn, clock=lambda: 1000.0), conn
+
+    # ---- shipped schema --------------------------------------------------
+
+    def test_shipped_schema_discovers_and_orders(self) -> None:
+        migs = self.mig.discover_migrations(self.schema_dir)
+        self.assertEqual([m.version for m in migs], [1, 2, 3])
+        self.assertEqual(migs[0].name, "core_registry")
+
+    def test_shipped_schema_has_no_unguarded_destructive_statements(self) -> None:
+        for m in self.mig.discover_migrations(self.schema_dir):
+            self.assertFalse(m.allows_destructive, f"{m.identifier} allows destruction")
+            self.assertEqual(self.mig.validate_migration_sql(m.up_sql, identifier=m.identifier), [])
+
+    def test_shipped_schema_stores_no_credential_values(self) -> None:
+        sql = "\n".join(p.read_text(encoding="utf-8")
+                        for p in sorted(self.schema_dir.glob("*.sql"))).lower()
+        self.assertIn("credential_metadata", sql)
+        # A value column would make leaking a secret into the DB possible.
+        for forbidden in ("secret_value", "credential_value", "private_key", "password "):
+            self.assertNotIn(forbidden, sql, f"schema may store {forbidden!r}")
+
+    # ---- naming and parsing ---------------------------------------------
+
+    def test_bad_filenames_are_rejected(self) -> None:
+        for name in ("1_foo.sql", "0001-foo.sql", "0001_Foo.sql", "foo.sql"):
+            p = self.write(name, "CREATE TABLE t (id INT);")
+            with self.assertRaises(self.mig.MigrationError, msg=name):
+                self.mig.parse_migration(p)
+
+    def test_duplicate_version_is_refused(self) -> None:
+        self.write("0001_a.sql", "CREATE TABLE a (id INT);")
+        self.write("0001_b.sql", "CREATE TABLE b (id INT);")
+        with self.assertRaises(self.mig.MigrationError) as ctx:
+            self.mig.discover_migrations(self.tmp)
+        self.assertIn("duplicate migration version", str(ctx.exception))
+
+    def test_down_section_is_parsed(self) -> None:
+        p = self.write("0001_x.sql",
+                       "CREATE TABLE x (id INT);\n-- +down\n-- +allow-destructive\nDROP TABLE x;")
+        m = self.mig.parse_migration(p)
+        self.assertIsNotNone(m.down_sql)
+        self.assertIn("DROP TABLE x", m.down_sql)
+        self.assertFalse(m.allows_destructive, "the up section is non-destructive")
+
+    # ---- destructive guard ----------------------------------------------
+
+    def test_destructive_up_without_optin_is_refused(self) -> None:
+        for stmt in ("DROP TABLE users;", "TRUNCATE users;", "DELETE FROM users;"):
+            p = self.write("0001_d.sql", f"{stmt}")
+            with self.assertRaises(self.mig.MigrationError, msg=stmt):
+                self.mig.parse_migration(p)
+            p.unlink()
+
+    def test_destructive_with_explicit_optin_is_allowed(self) -> None:
+        p = self.write("0001_d.sql", "-- +allow-destructive\nDROP TABLE old_thing;")
+        self.assertTrue(self.mig.parse_migration(p).allows_destructive)
+
+    def test_concurrent_index_requires_no_transaction_directive(self) -> None:
+        p = self.write("0001_i.sql", "CREATE INDEX CONCURRENTLY i ON t (c);")
+        with self.assertRaises(self.mig.MigrationError) as ctx:
+            self.mig.parse_migration(p)
+        self.assertIn("no-transaction", str(ctx.exception))
+        p.write_text("-- +no-transaction\nCREATE INDEX CONCURRENTLY i ON t (c);",
+                     encoding="utf-8")
+        self.assertFalse(self.mig.parse_migration(p).transactional)
+
+    # ---- checksum pinning ------------------------------------------------
+
+    def test_editing_an_applied_migration_raises_drift(self) -> None:
+        p = self.write("0001_a.sql", "CREATE TABLE a (id INT);")
+        original = self.mig.parse_migration(p)
+        applied = [self.mig.AppliedMigration(1, original.identifier,
+                                             original.checksum, 1.0)]
+        self.assertEqual(self.mig.plan([original], applied)["pending"], [])
+        p.write_text("CREATE TABLE a (id BIGINT);", encoding="utf-8")
+        edited = self.mig.parse_migration(p)
+        with self.assertRaises(self.mig.ChecksumDrift) as ctx:
+            self.mig.plan([edited], applied)
+        self.assertIn("0001_a", str(ctx.exception))
+
+    def test_checksum_ignores_line_endings_and_trailing_space(self) -> None:
+        # A CRLF checkout must not read as drift, or every deploy from a
+        # different machine would be blocked.
+        lf = "CREATE TABLE t (id INT);" + chr(10)
+        crlf = "CREATE TABLE t (id INT);   " + chr(13) + chr(10)
+        self.assertEqual(self.mig.checksum_sql(lf), self.mig.checksum_sql(crlf))
+        self.assertNotEqual(self.mig.checksum_sql(lf),
+                            self.mig.checksum_sql("CREATE TABLE t (id BIGINT);"))
+
+    # ---- planning --------------------------------------------------------
+
+    def test_plan_reports_pending_and_current_version(self) -> None:
+        migs = self.mig.discover_migrations(self.schema_dir)
+        applied = [self.mig.AppliedMigration(1, migs[0].identifier,
+                                             migs[0].checksum, 1.0)]
+        p = self.mig.plan(migs, applied)
+        self.assertEqual(p["current_version"], 1)
+        self.assertEqual(p["target_version"], 3)
+        self.assertEqual(len(p["pending"]), 2)
+        self.assertTrue(p["clean"])
+
+    def test_out_of_order_pending_version_is_flagged(self) -> None:
+        # Two branches allocating versions independently produce a schema that
+        # differs from one migrated in numeric order.
+        a = self.mig.parse_migration(self.write("0001_a.sql", "CREATE TABLE a (id INT);"))
+        b = self.mig.parse_migration(self.write("0002_b.sql", "CREATE TABLE b (id INT);"))
+        applied = [self.mig.AppliedMigration(2, b.identifier, b.checksum, 1.0)]
+        p = self.mig.plan([a, b], applied)
+        self.assertEqual(p["out_of_order"], [1])
+        self.assertFalse(p["clean"])
+
+    def test_applied_migration_with_no_file_is_flagged(self) -> None:
+        a = self.mig.parse_migration(self.write("0001_a.sql", "CREATE TABLE a (id INT);"))
+        applied = [self.mig.AppliedMigration(1, a.identifier, a.checksum, 1.0),
+                   self.mig.AppliedMigration(9, "0009_gone", "deadbeef", 2.0)]
+        p = self.mig.plan([a], applied)
+        self.assertEqual(p["orphaned_applied"], [9])
+        self.assertFalse(p["clean"])
+
+    # ---- runner ----------------------------------------------------------
+
+    def test_apply_records_each_migration_and_commits_separately(self) -> None:
+        runner, conn = self.runner()
+        migs = self.mig.discover_migrations(self.schema_dir)
+        results = runner.apply(migs)
+        self.assertEqual(len(results), 3)
+        self.assertTrue(all(r["applied"] for r in results))
+        # Per-migration commits, not one wrapping transaction.
+        self.assertEqual(conn.commits, 3)
+        inserts = [s for s, _ in conn.executed if "INSERT INTO schema_migrations" in s]
+        self.assertEqual(len(inserts), 3)
+
+    def test_dry_run_executes_no_sql(self) -> None:
+        runner, conn = self.runner()
+        res = runner.apply(self.mig.discover_migrations(self.schema_dir), dry_run=True)
+        self.assertTrue(all(r["dry_run"] for r in res))
+        self.assertEqual(conn.executed, [])
+        self.assertEqual(conn.commits, 0)
+
+    def test_failure_rolls_back_and_stops(self) -> None:
+        # Later migrations assume the schema the failed one would have made.
+        runner, conn = self.runner(fail_on="build_jobs")
+        migs = self.mig.discover_migrations(self.schema_dir)
+        with self.assertRaises(RuntimeError):
+            runner.apply(migs)
+        self.assertEqual(conn.rollbacks, 1)
+        self.assertNotIn("webhook_deliveries",
+                         " ".join(s for s, _ in conn.executed),
+                         "a later migration ran after a failure")
+
+    def test_rollback_requires_a_down_section(self) -> None:
+        runner, _ = self.runner()
+        forward_only = self.mig.parse_migration(
+            self.write("0001_f.sql", "CREATE TABLE f (id INT);"))
+        with self.assertRaises(self.mig.MigrationError) as ctx:
+            runner.rollback(forward_only)
+        self.assertIn("forward migration", str(ctx.exception))
+
+    def test_rollback_runs_down_and_removes_the_row(self) -> None:
+        runner, conn = self.runner()
+        m = self.mig.parse_migration(self.write(
+            "0001_r.sql",
+            "CREATE TABLE r (id INT);\n-- +down\n-- +allow-destructive\nDROP TABLE r;"))
+        runner.rollback(m)
+        joined = " ".join(s for s, _ in conn.executed)
+        self.assertIn("DROP TABLE r", joined)
+        self.assertIn("DELETE FROM schema_migrations", joined)
+
+    # ---- locking ---------------------------------------------------------
+
+    def test_advisory_lock_is_session_scoped_and_released(self) -> None:
+        runner, conn = self.runner()
+        self.assertTrue(runner.acquire_lock())
+        runner.release_lock()
+        sqls = " ".join(s for s, _ in conn.executed)
+        self.assertIn("pg_try_advisory_lock", sqls)
+        self.assertIn("pg_advisory_unlock", sqls)
+
+    def test_a_held_lock_blocks_the_second_runner(self) -> None:
+        runner, _ = self.runner(lock_granted=False)
+        self.assertFalse(runner.acquire_lock(timeout=0))
+
+    def test_migrate_refuses_when_the_lock_is_held(self) -> None:
+        runner, _ = self.runner(lock_granted=False)
+        with self.assertRaises(self.mig.MigrationError) as ctx:
+            runner.migrate(self.schema_dir, lock_timeout=0)
+        self.assertIn("advisory lock", str(ctx.exception))
+
+    def test_migrate_releases_the_lock_even_on_failure(self) -> None:
+        runner, conn = self.runner(fail_on="repositories")
+        with self.assertRaises(RuntimeError):
+            runner.migrate(self.schema_dir)
+        self.assertIn("pg_advisory_unlock", " ".join(s for s, _ in conn.executed))
+
+    # ---- readiness / live ------------------------------------------------
+
+    def test_readiness_is_honest_about_a_missing_database(self) -> None:
+        r = self.mig.readiness({})
+        self.assertFalse(r["ready"])
+        self.assertFalse(r["database_url_configured"])
+        self.assertIn("skipped, not faked", r["note"])
+
+    def test_connection_from_env_returns_none_without_a_url(self) -> None:
+        self.assertIsNone(self.mig.connection_from_env({}))
+
+    def test_live_postgres_migration(self) -> None:
+        conn = self.mig.connection_from_env()
+        if conn is None:
+            self.skipTest("DATABASE_URL unset; live migration not faked "
+                          "(set DATABASE_URL to a disposable Postgres to run)")
+        try:
+            runner = self.mig.MigrationRunner(conn)
+            result = runner.migrate(self.schema_dir)
+            self.assertEqual(result["to_version"], 3)
+            applied = {a.version for a in runner.applied()}
+            self.assertEqual(applied, {1, 2, 3})
+            # Idempotency: a second run applies nothing.
+            again = runner.migrate(self.schema_dir)
+            self.assertEqual(again["applied"], [])
+        finally:
+            conn.close()
+
+
 def import_script(path: Path):
     name = path.stem + secrets.token_hex(4)
     spec = importlib.util.spec_from_file_location(name, path)
