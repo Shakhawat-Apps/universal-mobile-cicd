@@ -3574,6 +3574,116 @@ class CredentialContractRegression(unittest.TestCase):
                          f"workflows reference undeclared secrets: {unknown}")
 
 
+class ComplianceScannerRegression(unittest.TestCase):
+    """Phase 12. Each rule is proved by a fixture app that violates it, and
+    each PASS by one that satisfies it."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cs = import_script(ROOT / "services" / "compliance" / "scanner.py")
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="comp-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def app(self, *, perms=(), deps=(), plist=None, privacy_manifest=False):
+        import plistlib
+        (self.tmp / "pubspec.yaml").write_text(
+            "name: a\ndependencies:\n  flutter:\n    sdk: flutter\n"
+            + "".join(f"  {d}: any\n" for d in deps), encoding="utf-8")
+        man = self.tmp / "android/app/src/main"
+        man.mkdir(parents=True, exist_ok=True)
+        (man / "AndroidManifest.xml").write_text(
+            "<manifest>" + "".join(
+                f'<uses-permission android:name="android.permission.{p}"/>' for p in perms)
+            + "</manifest>", encoding="utf-8")
+        ios = self.tmp / "ios/Runner"
+        ios.mkdir(parents=True, exist_ok=True)
+        (ios / "Info.plist").write_bytes(plistlib.dumps(
+            plist if plist is not None else {"ITSAppUsesNonExemptEncryption": False}))
+        if privacy_manifest:
+            (ios / "PrivacyInfo.xcprivacy").write_text("<plist/>", encoding="utf-8")
+        return self.tmp
+
+    def rules(self, report, status=None, store=None):
+        return {f["rule"] for f in report["findings"]
+                if (status is None or f["status"] == status)
+                and (store is None or f["store"] == store)}
+
+    def test_restricted_permission_needs_human_review(self) -> None:
+        r = self.cs.scan(self.app(perms=["SCHEDULE_EXACT_ALARM"]))
+        self.assertIn("restricted_permission", self.rules(r, self.cs.HUMAN, "google_play"))
+        self.assertTrue(r["submission_blocked"]["google_play"])
+
+    def test_obsolete_permission_warns(self) -> None:
+        r = self.cs.scan(self.app(perms=["WRITE_EXTERNAL_STORAGE"]))
+        self.assertIn("obsolete_permission", self.rules(r, self.cs.WARNING))
+
+    def test_location_permission_implies_data_safety_entry(self) -> None:
+        r = self.cs.scan(self.app(perms=["ACCESS_FINE_LOCATION"]))
+        msg = next(f["message"] for f in r["findings"] if f["rule"] == "data_safety_permissions")
+        self.assertIn("Location (precise)", msg)
+
+    def test_missing_privacy_manifest_fails_app_store(self) -> None:
+        r = self.cs.scan(self.app(deps=["shared_preferences"]))
+        self.assertIn("privacy_manifest", self.rules(r, self.cs.FAIL, "app_store"))
+        self.assertEqual(r["store_status"]["app_store"], self.cs.FAIL)
+
+    def test_present_privacy_manifest_passes(self) -> None:
+        r = self.cs.scan(self.app(deps=["shared_preferences"], privacy_manifest=True))
+        self.assertIn("privacy_manifest", self.rules(r, self.cs.PASS))
+
+    def test_plugin_without_usage_description_is_flagged(self) -> None:
+        r = self.cs.scan(self.app(deps=["image_picker"]))
+        msg = next(f["message"] for f in r["findings"] if f["rule"] == "usage_description")
+        self.assertIn("NSPhotoLibraryUsageDescription", msg)
+
+    def test_plugin_with_usage_description_is_not_flagged(self) -> None:
+        r = self.cs.scan(self.app(deps=["geolocator"], plist={
+            "NSLocationWhenInUseUsageDescription": "Shows prayer times for your city",
+            "ITSAppUsesNonExemptEncryption": False}))
+        self.assertNotIn("usage_description", self.rules(r))
+
+    def test_empty_usage_description_fails(self) -> None:
+        r = self.cs.scan(self.app(plist={"NSCameraUsageDescription": "",
+                                         "ITSAppUsesNonExemptEncryption": False}))
+        self.assertIn("usage_description_quality", self.rules(r, self.cs.FAIL))
+
+    def test_google_login_without_apple_login_fails(self) -> None:
+        r = self.cs.scan(self.app(deps=["google_sign_in"]))
+        self.assertIn("sign_in_with_apple", self.rules(r, self.cs.FAIL))
+        ok = self.cs.scan(self.app(deps=["google_sign_in", "sign_in_with_apple"]))
+        self.assertIn("sign_in_with_apple", self.rules(ok, self.cs.PASS))
+
+    def test_ads_sdk_changes_ads_declaration(self) -> None:
+        self.assertIn("ads_declaration", self.rules(self.cs.scan(self.app()), self.cs.PASS))
+        r = self.cs.scan(self.app(deps=["google_mobile_ads"]))
+        self.assertIn("ads_declaration", self.rules(r, self.cs.HUMAN))
+
+    def test_unset_export_compliance_warns(self) -> None:
+        r = self.cs.scan(self.app(plist={}))
+        self.assertIn("export_compliance", self.rules(r, self.cs.WARNING))
+
+    def test_clean_app_is_not_blocked(self) -> None:
+        r = self.cs.scan(self.app(perms=["INTERNET"]))
+        self.assertFalse(any(r["submission_blocked"].values()), r["findings"])
+
+    def test_every_finding_cites_evidence(self) -> None:
+        r = self.cs.scan(self.app(perms=["SCHEDULE_EXACT_ALARM"],
+                                  deps=["image_picker", "firebase_analytics"]))
+        for f in r["findings"]:
+            self.assertTrue(f["evidence"], f)
+
+    def test_scanner_never_claims_a_declaration_is_correct(self) -> None:
+        # Intent-dependent rules may never resolve to PASS on presence alone.
+        r = self.cs.scan(self.app(perms=["ACCESS_FINE_LOCATION"], deps=["firebase_analytics"]))
+        for f in r["findings"]:
+            if f["rule"] in ("data_safety_permissions", "sdk_data_collection"):
+                self.assertEqual(f["status"], self.cs.HUMAN)
+
+
 def import_script(path: Path):
     name = path.stem + secrets.token_hex(4)
     spec = importlib.util.spec_from_file_location(name, path)
