@@ -90,6 +90,12 @@ SHARED_CREDENTIALS: tuple[CredentialSpec, ...] = (
                    "AppGallery API client secret - what the adapter actually reads"),
     CredentialSpec("HUAWEI_SERVICE_ACCOUNT_JSON", SCOPE_SHARED, KIND_JSON,
                    "AppGallery Service Account (NOT yet consumed by any adapter)"),
+    CredentialSpec("APP_REPO_TOKEN", SCOPE_SHARED, KIND_TEXT,
+                   "Contents: Read-only token used to clone app repos centrally"),
+    CredentialSpec("GCP_PROJECT_ID", SCOPE_SHARED, KIND_TEXT, "Google Cloud project id"),
+    CredentialSpec("GCP_SERVICE_ACCOUNT_JSON", SCOPE_SHARED, KIND_JSON,
+                   "Google Cloud deploy service account",
+                   ("type", "project_id", "private_key", "client_email")),
     CredentialSpec("SAMSUNG_SERVICE_ACCOUNT_ID", SCOPE_SHARED, KIND_TEXT, "Seller API account id"),
     CredentialSpec("SAMSUNG_SERVICE_ACCOUNT_PRIVATE_KEY", SCOPE_SHARED, KIND_PEM,
                    "Seller API private key (PEM)"),
@@ -109,6 +115,13 @@ APP_CREDENTIALS: tuple[CredentialSpec, ...] = (
                    "Certificate password"),
     CredentialSpec("IOS_PROVISIONING_PROFILE_BASE64", SCOPE_APP, KIND_BASE64_FILE,
                    "Provisioning profile for one bundle id"),
+    # Read by .github/workflows/build-ios-ipa.yml. reusable-ios.yml reads the
+    # older IOS_DISTRIBUTION_* pair above; both consumers are real, so both
+    # name sets are canonical for their workflow.
+    CredentialSpec("APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64", SCOPE_APP, KIND_BASE64_FILE,
+                   "Apple distribution certificate (.p12), read by build-ios-ipa.yml"),
+    CredentialSpec("APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD", SCOPE_APP, KIND_TEXT,
+                   ".p12 password, read by build-ios-ipa.yml (alias IOS_P12_PASSWORD)"),
     CredentialSpec("SAMSUNG_CONTENT_ID", SCOPE_APP, KIND_TEXT,
                    "Galaxy Store content id for one app (an identifier, not a secret)"),
     CredentialSpec("FIREBASE_SERVICE_ACCOUNT_JSON", SCOPE_APP, KIND_JSON,
@@ -122,7 +135,20 @@ APP_CREDENTIALS: tuple[CredentialSpec, ...] = (
 UNCONSUMED_CREDENTIALS: frozenset[str] = frozenset({
     "HUAWEI_SERVICE_ACCOUNT_JSON",   # platform implements API-client mode only
     "IOS_TEAM_ID",                   # declared in reusable-ios.yml, never read
+    "GCP_PROJECT_ID",                # no Terraform/gcloud consumer exists yet
+    "GCP_SERVICE_ACCOUNT_JSON",      # no Terraform/gcloud consumer exists yet
 })
+
+
+# Alternate names that consumers ALSO accept. A configured alias is valid,
+# so the auditor must recognise it instead of calling it a typo of a
+# different credential - that advice would make an operator rename a
+# working secret.
+CREDENTIAL_ALIASES: dict[str, str] = {
+    "IOS_P12_PASSWORD": "APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD",
+    "WEBHOOK_SECRET": "GH_WEBHOOK_SECRET",
+    "APP_STORE_CONNECT_API_KEY_P8": "APP_STORE_CONNECT_API_KEY",
+}
 
 
 ALL_CREDENTIALS: dict[str, CredentialSpec] = {
@@ -543,16 +569,19 @@ def audit_secret_names(live_names: Iterable[str],
     canonical = set(ALL_CREDENTIALS)
     expected = sorted(expect) if expect is not None else [s.name for s in SHARED_CREDENTIALS]
 
-    recognised = [n for n in live if n in canonical]
-    unrecognised = [n for n in live if n not in canonical]
+    aliases_used = [{"configured": n, "satisfies": CREDENTIAL_ALIASES[n]}
+                    for n in live if n in CREDENTIAL_ALIASES]
+    recognised = [n for n in live if n in canonical or n in CREDENTIAL_ALIASES]
+    unrecognised = [n for n in live if n not in canonical and n not in CREDENTIAL_ALIASES]
+    effective = set(live) | {a["satisfies"] for a in aliases_used}
 
     probable_typos: list[dict[str, Any]] = []
     unknown: list[str] = []
     for name in unrecognised:
         best, score = None, 0.0
         for candidate in canonical:
-            if candidate in live:
-                # Already configured correctly, so this is not a typo OF it.
+            if candidate in effective:
+                # Already configured (directly or via alias): not a typo OF it.
                 continue
             ratio = _similarity(name, candidate)
             if ratio > score:
@@ -563,9 +592,10 @@ def audit_secret_names(live_names: Iterable[str],
         else:
             unknown.append(name)
 
-    missing = [n for n in expected if n not in live]
+    missing = [n for n in expected if n not in effective]
     return {
         "recognised": recognised,
+        "aliases_used": aliases_used,
         "probable_typos": probable_typos,
         "unknown": unknown,
         "missing_expected": missing,
@@ -601,6 +631,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"  ::error::MISSPELLED  {item['configured']}"
               f"  -> probably meant {item['probable_intent']}"
               f"  (similarity {item['similarity']})")
+    for a in report["aliases_used"]:
+        print(f"  ::notice::{a['configured']} accepted as alias for {a['satisfies']}")
     for name in report["unknown"]:
         print(f"  ::notice::unrecognised (not a canonical platform name): {name}")
     for name in report["missing_expected"]:

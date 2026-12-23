@@ -3558,7 +3558,9 @@ class CredentialContractRegression(unittest.TestCase):
     def test_workflow_secret_names_are_all_declared_somewhere(self) -> None:
         """A workflow referencing a secret the vault does not know about is a
         name that can never be provisioned by the bulk tool."""
-        known = set(self.vp.ALL_CREDENTIALS)
+        # Declared names include aliases: an alias is an accepted spelling
+        # of a declared credential, not an unknown secret.
+        known = set(self.vp.ALL_CREDENTIALS) | set(self.vp.CREDENTIAL_ALIASES)
         # Infrastructure-level names owned by the platform, not per-provider.
         infra = {"PLATFORM_REPO_TOKEN", "APP_REPO_TOKEN", "GITHUB_TOKEN",
                  "APP_STORE_CONNECT_API_KEY", "APP_STORE_CONNECT_API_KEY_P8",
@@ -3682,6 +3684,59 @@ class ComplianceScannerRegression(unittest.TestCase):
         for f in r["findings"]:
             if f["rule"] in ("data_safety_permissions", "sdk_data_collection"):
                 self.assertEqual(f["status"], self.cs.HUMAN)
+
+
+class CredentialAliasRegression(unittest.TestCase):
+    """A configured alias is a valid credential. The auditor previously told
+    the operator that APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64 - the exact
+    name build-ios-ipa.yml reads - was a misspelling, and that IOS_P12_PASSWORD
+    was unrecognised while being the only place the .p12 password lived."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.vp = import_script(ROOT / "services" / "vault" / "provisioner.py")
+        cls.ios = import_script(ROOT / "services" / "ios" / "signing.py")
+
+    def test_workflow_read_apple_names_are_not_called_typos(self) -> None:
+        r = self.vp.audit_secret_names(
+            ["APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64", "IOS_P12_PASSWORD"], expect=[])
+        self.assertEqual(r["probable_typos"], [], r["probable_typos"])
+        self.assertEqual(r["unknown"], [])
+
+    def test_alias_is_reported_and_satisfies_its_canonical(self) -> None:
+        r = self.vp.audit_secret_names(
+            ["IOS_P12_PASSWORD"], expect=["APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD"])
+        self.assertEqual(r["missing_expected"], [])
+        self.assertEqual(r["aliases_used"][0]["satisfies"],
+                         "APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD")
+
+    def test_genuine_typo_is_still_caught_alongside_aliases(self) -> None:
+        r = self.vp.audit_secret_names(["IOS_P12_PASSWORD", "HUWAEI_CLIENT_ID"], expect=[])
+        self.assertEqual([t["configured"] for t in r["probable_typos"]], ["HUWAEI_CLIENT_ID"])
+
+    def test_every_alias_targets_a_declared_credential(self) -> None:
+        for alias, target in self.vp.CREDENTIAL_ALIASES.items():
+            self.assertIn(target, self.vp.ALL_CREDENTIALS, f"{alias} -> {target}")
+
+    def test_ios_readiness_accepts_the_p12_password_alias(self) -> None:
+        env = {"APPLE_TEAM_ID": "T", "APP_STORE_CONNECT_KEY_ID": "K",
+               "APP_STORE_CONNECT_ISSUER_ID": "I", "APP_STORE_CONNECT_API_KEY": "p8",
+               "APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64": "b64",
+               "IOS_P12_PASSWORD": "pw"}
+        r = self.ios.credential_readiness(env)
+        self.assertTrue(r["ready"], r["missing"])
+        self.assertIn({"canonical": "APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD",
+                       "found_as": "IOS_P12_PASSWORD"}, r["aliases_used"])
+
+    def test_keychain_import_reads_the_alias(self) -> None:
+        wf = (ROOT / ".github" / "workflows" / "build-ios-ipa.yml").read_text(encoding="utf-8")
+        self.assertIn("secrets.APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD || "
+                      "secrets.IOS_P12_PASSWORD", wf)
+        self.assertIn("IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}", wf)
+
+    def test_unconsumed_gcp_names_are_reported_as_unused(self) -> None:
+        r = self.vp.Provisioner(self.vp.EnvVault({"GCP_PROJECT_ID": "p"}), None).readiness()
+        self.assertIn("GCP_PROJECT_ID", r["configured_but_unused"])
 
 
 def import_script(path: Path):

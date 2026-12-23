@@ -426,8 +426,13 @@ def credential_readiness(env: dict[str, str] | None = None) -> dict[str, Any]:
         if env.get(name):
             present.append(name)
             continue
-        if name == "APP_STORE_CONNECT_API_KEY_P8":
-            alt = next((a for a in ASC_KEY_ALIASES if env.get(a)), None)
+        alias_options = {
+            "APP_STORE_CONNECT_API_KEY_P8": ASC_KEY_ALIASES,
+            # The operator stored the .p12 password as IOS_P12_PASSWORD.
+            "APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD": ("IOS_P12_PASSWORD",),
+        }
+        if name in alias_options:
+            alt = next((a for a in alias_options[name] if env.get(a)), None)
             if alt:
                 present.append(name)
                 aliased.append({"canonical": name, "found_as": alt})
